@@ -4,7 +4,7 @@
     "title": "API QRavate",
     "version": "1.0.0",
     "summary": "QR codes dynamiques, règles de redirection, changements programmés, statistiques et webhooks.",
-    "description": "L’API REST de QRavate crée des QR codes dynamiques, change leur destination après impression, programme des changements et lit les statistiques de scans. Elle reçoit et renvoie du JSON, utilise les codes HTTP habituels et s’authentifie par clé secrète.\n\nElle est incluse à partir du plan Pro. Les mêmes règles que l’application s’appliquent : limites du plan, contrôle anti-abus des destinations, isolation entre espaces de travail.\n\n## Démarrage rapide\n\n1. Dans votre espace, ouvrez [API et webhooks](/app/api) et créez une clé. Elle commence par `sk_` et ne s’affiche qu’une fois : rangez-la dans un gestionnaire de secrets.\n2. Vérifiez la clé avec `GET /me`, qui renvoie l’espace et le plan liés.\n3. Créez votre premier QR code :\n\n```bash\ncurl -X POST https://www.qravate.com/api/v1/qr \\\n  -H \"Authorization: Bearer sk_…\" \\\n  -H \"Content-Type: application/json\" \\\n  -d '{\"name\":\"Affiche vitrine\",\"destination\":\"https://exemple.fr/offre\"}'\n```\n\nLa réponse contient `short_url`, l’adresse encodée dans le QR code, et `id`, à réutiliser dans les autres appels. Téléchargez l’image avec `GET /qr/{id}/image.svg`, imprimez-la, puis changez la destination quand vous voulez avec `PATCH /qr/{id}` : le code imprimé ne change pas.\n\n## Authentification\n\nChaque requête porte la clé dans l’en-tête `Authorization` :\n\n```http\nAuthorization: Bearer sk_…\n```\n\nL’en-tête `X-API-Key: sk_…` est aussi accepté, pour les outils qui ne savent pas envoyer de jeton « Bearer ». Une clé donne accès à un seul espace de travail, en lecture et en écriture. Elle se révoque à tout moment depuis [API et webhooks](/app/api) ; une clé révoquée répond `401` immédiatement.\n\nN’appelez jamais l’API depuis un navigateur ou une application mobile avec votre clé : elle serait lisible par tous. Passez par votre serveur.\n\n## Limites de débit\n\n120 requêtes par minute et par clé, et 300 créations de QR codes par heure et par espace. Au-delà, l’API répond `429` avec le code `rate_limited` : attendez quelques secondes avant de réessayer, en espaçant les tentatives (attente exponentielle).\n\nLes limites du plan s’appliquent aussi : nombre de QR codes dynamiques, de règles par QR code, de changements programmés et durée d’historique des statistiques. Une limite atteinte répond `403` avec le code `plan_limit`.\n\n## Pagination\n\n`GET /qr` renvoie au plus `limit` éléments (50 par défaut, 200 au plus), du plus récent au plus ancien, et `next_cursor`. Pour la page suivante, repassez cette valeur dans `cursor`. `next_cursor` vaut `null` sur la dernière page.\n\n```bash\ncurl \"https://www.qravate.com/api/v1/qr?limit=100&cursor=2026-10-02T09:14:00.000Z\" -H \"Authorization: Bearer sk_…\"\n```\n\n## Erreurs\n\nUne erreur répond avec un statut HTTP 4xx et un corps de la même forme :\n\n```json\n{ \"error\": { \"code\": \"plan_limit\", \"message\": \"Limite de votre plan atteinte (500 QR codes dynamiques).\" } }\n```\n\n`message` est rédigé pour être montré tel quel, dans la langue demandée par l’en-tête `Accept-Language` (anglais par défaut, français sur demande) ; `code` est stable et sert à vos traitements.\n\n| Statut | Code | Signification |\n|---|---|---|\n| 400 | `invalid_request` | Paramètre manquant ou invalide, JSON mal formé. |\n| 401 | `unauthorized` | Clé absente, invalide ou révoquée. |\n| 403 | `plan_required` | Le plan de l’espace n’inclut pas l’API. |\n| 403 | `plan_limit` | Limite du plan atteinte (QR codes, règles, changements programmés). |\n| 403 | `read_only` | Abonnement terminé : l’espace est en lecture seule. |\n| 403 | `blocked` | QR code bloqué par l’équipe anti-abus. |\n| 404 | `not_found` | QR code, changement programmé ou ressource introuvable dans cet espace. |\n| 409 | `deleted` | QR code supprimé : restaurez-le depuis l’application. |\n| 422 | `destination_blocked` | Destination présente sur une liste de sites dangereux. |\n| 429 | `rate_limited` | Plus de 120 requêtes par minute. |\n\n## QR codes et états\n\nUn QR code a un `id` (identifiant d’API) et un `code` (la partie courte de `short_url`). Il redirige vers une URL (`type: url`) ou affiche une page hébergée (`type: page` : menu, PDF, carte de contact ou liste de liens).\n\n| État | Au scan |\n|---|---|\n| `active` | Redirige vers la destination, ou applique les règles. |\n| `paused` | Affiche une page « QR code temporairement indisponible », sans rediriger. |\n| `deleted` | Supprimé, restaurable 30 jours depuis l’application, puis effacé. |\n| `blocked` | Bloqué par l’équipe anti-abus ; seul le support peut le débloquer. |\n\nUn changement de destination, d’état ou de règles s’applique partout en une minute environ.\n\n## Règles de redirection\n\n`rules` est une liste ordonnée : la première règle active dont toutes les conditions sont remplies l’emporte, sinon la destination principale s’applique. Une liste vide retire les règles.\n\n```json\n{\n  \"rules\": [\n    { \"name\": \"App Store\", \"when\": { \"os\": [\"ios\"] }, \"to\": [{ \"url\": \"https://apps.apple.com/…\" }] },\n    { \"name\": \"Menu anglais\", \"when\": { \"lang\": [\"en\"], \"time\": { \"from\": \"11:30\", \"to\": \"15:00\" } }, \"to\": [{ \"url\": \"https://exemple.fr/en\" }] },\n    { \"name\": \"Test A/B\", \"when\": {}, \"to\": [{ \"url\": \"https://exemple.fr/a\", \"weight\": 50 }, { \"url\": \"https://exemple.fr/b\", \"weight\": 50 }] }\n  ],\n  \"rules_clock\": \"paris\"\n}\n```\n\n| Condition | Valeurs |\n|---|---|\n| `device` | `mobile`, `tablet`, `desktop` |\n| `os` | `ios`, `android`, `windows`, `macos`, `linux`, `other` |\n| `app` | `instagram`, `facebook`, `messenger`, `linkedin`, `tiktok`, `snapchat`, `google`, `wechat`, `line`, `browser` |\n| `lang` | Codes de langue (`fr`, `en`…) |\n| `country` | Codes pays ISO 3166-1 (`FR`, `BE`…) |\n| `weekday` | 1 = lundi … 7 = dimanche |\n| `time` | `{ \"from\": \"HH:MM\", \"to\": \"HH:MM\" }` |\n| `date` | `{ \"from\": \"AAAA-MM-JJ\", \"to\": \"AAAA-MM-JJ\" }`, bornes incluses |\n\n`rules_clock` choisit l’heure des conditions `weekday`, `time` et `date` : `paris` (par défaut) ou `scanner`, le fuseau de la personne qui scanne. De 2 à 4 destinations avec `weight` (somme 100) font un test A/B, à partir du plan Pro. Chaque destination passe le contrôle anti-abus. Nombre de règles par QR code : 5 avec Essentiel, 10 avec Pro et Max.\n\n## Paramètres UTM\n\n`utm` vaut `true` pour ajouter `utm_source=qravate&utm_medium=qr` et le nom du QR code en `utm_campaign`, un objet `{ source, medium, campaign, content }` pour les personnaliser, `false` pour les retirer. Ils sont désactivés par défaut dans l’API, pour ne pas changer l’URL finale d’une intégration existante.\n\nUne destination qui contient déjà un paramètre `utm_*` n’est jamais modifiée. `served_destination` donne l’adresse réellement ouverte au scan.\n\n## Changements programmés\n\n`POST /qr/{id}/schedules` programme une nouvelle destination à une date donnée (ISO 8601 avec fuseau, par exemple `2026-06-21T08:00:00+02:00`). Le changement s’applique dans le quart d’heure qui suit, d’une minute à deux ans à l’avance, 5 changements en attente au plus par QR code. Un changement échoué passe à `failed`, avec la raison dans `error`.\n\n## Statistiques\n\n`GET /stats` et `GET /qr/{id}/stats` acceptent `from` et `to` (AAAA-MM-JJ, jours de Paris, 30 derniers jours par défaut). La période est ramenée à l’historique du plan : 365 jours avec Essentiel, 3 ans avec Pro et Max.\n\nLa réponse donne les scans et les visiteurs uniques jour par jour, leurs totaux, et la répartition par pays, ville, appareil, système, navigateur, langue et règle appliquée. Les visiteurs uniques sont estimés sans cookie ni identifiant stocké.\n\n## Webhooks\n\nLes webhooks préviennent votre serveur d’un événement, sans scruter l’API. Abonnez une URL en `https` depuis [API et webhooks](/app/api) ou avec `POST /webhooks`.\n\n| Événement | Envoyé quand |\n|---|---|\n| `qr.created` | Un QR code est créé (application, API, import ou assistant IA). |\n| `qr.destination_changed` | La destination ou la page hébergée change, y compris par un changement programmé. |\n| `qr.state_changed` | Un QR code est mis en pause, réactivé ou supprimé. |\n| `scans.threshold` | Un QR code atteint `scan_threshold` scans au total ; vérifié toutes les heures, une seule fois par QR code et par webhook. |\n\nAucun événement n’est envoyé à chaque scan. Chaque envoi est un `POST` JSON :\n\n```json\n{ \"event\": \"qr.destination_changed\", \"created_at\": \"2026-11-14T10:02:11.000Z\", \"data\": { \"id\": \"…\", \"code\": \"aB3x9Q\", \"destination\": \"https://exemple.fr/nouvelle-offre\" } }\n```\n\n### Vérifier la signature\n\nL’en-tête `X-Webhook-Signature: t=1763114531,v1=5d41…` signe chaque envoi. `v1` est le HMAC-SHA256 hexadécimal de `t + \".\" + corps brut`, avec le secret du webhook (renvoyé une seule fois à sa création). Refusez un envoi dont la signature ne correspond pas, ou dont `t` a plus de cinq minutes.\n\n```js\nimport { createHmac, timingSafeEqual } from 'node:crypto';\n\nexport function verify(rawBody, header, secret) {\n  const { t, v1 } = Object.fromEntries(header.split(',').map((p) => p.split('=')));\n  const expected = createHmac('sha256', secret).update(`${t}.${rawBody}`).digest('hex');\n  const fresh = Math.abs(Date.now() / 1000 - Number(t)) < 300;\n  return fresh && timingSafeEqual(Buffer.from(expected), Buffer.from(v1));\n}\n```\n\n### Réponses et nouvelles tentatives\n\nRépondez `2xx` en moins de 10 secondes. Après 20 échecs consécutifs, le webhook est désactivé : recréez-le une fois votre serveur réparé. Répondez `410` pour vous désabonner : c’est ce que font Zapier et Make quand un scénario est supprimé.\n\n## Assistants IA (MCP)\n\nLe serveur MCP, `https://www.qravate.com/mcp`, branche Claude, ChatGPT, Le Chat, Gemini CLI, Cursor ou tout client compatible. Le mode d’emploi pas à pas est sur la page [QR code et IA](/ai).\n\nIl crée des QR codes avec un design (style, couleurs, icône ou logo, texte d’appel), change une destination ou un design, programme un changement et lit les statistiques. La connexion passe par OAuth : aucune clé à copier, la personne peut créer son compte pendant la connexion, et l’accès en écriture se donne à part. Les fonctions liées à un plan (règles, comparaison, export, statistiques avancées) répondent avec le plan qui les inclut, et le nombre d’actions par jour dépend du plan (30 en Gratuit, 300 en Essentiel, 5 000 en Pro et Max). Les connexions se gèrent dans [Assistants IA](/app/connections).\n\nSans connecteur, un assistant peut aussi donner un lien qui ouvre le générateur déjà rempli : `https://www.qravate.com/generator#url=…&style=…&icon=…&cta=…` (voir [QR code et IA](/ai)).\n\nLes outils de création renvoient le QR code en SVG et une carte interactive (extension MCP Apps) : Claude et ChatGPT l’affichent dans la conversation, avec téléchargement PNG et SVG. Les icônes prédéfinies sont listées par l’outil `list_design_options`, et utilisables dans l’API avec `design.logo.icon`.\n\n## Zapier, n8n et Make\n\nLes connecteurs Zapier, n8n et Make utilisent cette API et la même clé : déclencheurs sur les événements des webhooks, actions pour créer un QR code, changer sa destination, le mettre en pause ou lire ses statistiques. Ils s’abonnent et se désabonnent seuls avec `POST /webhooks` et `DELETE /webhooks/{id}`.\n\n## Apps de boutique (Integrations)\n\nLes apps WooCommerce, PrestaShop et Shopify utilisent une API à part, `https://www.qravate.com/api/integrations/v1`, décrite dans la section « Integrations ». Elle est ouverte à tous les plans, Gratuit compris, mais ne fait qu’une chose : synchroniser le catalogue de la boutique.\n\n- **Connexion** : OAuth 2.1 avec PKCE, inscription dynamique du client (`https://www.qravate.com/oauth/register`), autorisation `https://www.qravate.com/oauth/authorize` avec `scope=products:sync` et, pour l’affichage, `platform=woocommerce`, `prestashop` ou `shopify`. La personne choisit l’espace de travail ; aucune clé à copier.\n- **Portée** : le jeton n’ouvre que les routes Integrations. Une clé `sk_…` y est refusée, et ce jeton est refusé sur `/api/v1` et sur le serveur MCP.\n- **Synchronisation** : la boutique envoie le GTIN, le nom, l’image et l’URL de la fiche (`PUT /products/{gtin}`, idempotent, ou `POST /products:batch` par paquets de 50 pour la synchronisation initiale). Tout le catalogue est importé ; chaque produit reçoit son QR code GS1 dans la limite de produits GS1 du plan. Au-delà, la réponse porte `status: quota_reached` et un objet `quota` avec le lien des tarifs.\n- **QRavate fait foi** : l’URL de la fiche ne sert de lien par défaut qu’à la création du QR code. Ensuite, les liens se modifient dans QRavate ; une nouvelle synchronisation met à jour le nom, l’image et l’URL du catalogue, jamais le QR code.\n- **Déconnexion** : `DELETE /connection`, ou depuis [Intégrations](/app/integrations) dans l’espace. Le catalogue importé et ses QR codes restent.\n\n## Versions\n\nL’API est en version 1, dans le chemin `/api/v1`. Nous pouvons ajouter des champs aux réponses, des paramètres facultatifs et des événements de webhook sans changer de version : ignorez les champs que vous ne connaissez pas. Un changement incompatible passera par une version 2, annoncée à l’avance par e-mail aux propriétaires de clés.\n",
+    "description": "L’API REST de QRavate crée des QR codes dynamiques, change leur destination après impression, programme des changements et lit les statistiques de scans. Elle reçoit et renvoie du JSON, utilise les codes HTTP habituels et s’authentifie par clé secrète.\n\nElle est incluse à partir du plan Pro. Les mêmes règles que l’application s’appliquent : limites du plan, contrôle anti-abus des destinations, isolation entre espaces de travail.\n\n## Démarrage rapide\n\n1. Dans votre espace, ouvrez [API et webhooks](/app/api) et créez une clé. Elle commence par `sk_` et ne s’affiche qu’une fois : rangez-la dans un gestionnaire de secrets.\n2. Vérifiez la clé avec `GET /me`, qui renvoie l’espace et le plan liés.\n3. Créez votre premier QR code :\n\n```bash\ncurl -X POST https://www.qravate.com/api/v1/qr \\\n  -H \"Authorization: Bearer sk_…\" \\\n  -H \"Content-Type: application/json\" \\\n  -d '{\"name\":\"Affiche vitrine\",\"destination\":\"https://exemple.fr/offre\"}'\n```\n\nLa réponse contient `short_url`, l’adresse encodée dans le QR code, et `id`, à réutiliser dans les autres appels. Téléchargez l’image avec `GET /qr/{id}/image.svg`, imprimez-la, puis changez la destination quand vous voulez avec `PATCH /qr/{id}` : le code imprimé ne change pas.\n\n## Authentification\n\nChaque requête porte la clé dans l’en-tête `Authorization` :\n\n```http\nAuthorization: Bearer sk_…\n```\n\nL’en-tête `X-API-Key: sk_…` est aussi accepté, pour les outils qui ne savent pas envoyer de jeton « Bearer ». Une clé donne accès à un seul espace de travail, en lecture et en écriture. Elle se révoque à tout moment depuis [API et webhooks](/app/api) ; une clé révoquée répond `401` immédiatement.\n\nN’appelez jamais l’API depuis un navigateur ou une application mobile avec votre clé : elle serait lisible par tous. Passez par votre serveur.\n\n## Limites de débit\n\n120 requêtes par minute et par clé, et 300 créations de QR codes par heure et par espace. Au-delà, l’API répond `429` avec le code `rate_limited` : attendez quelques secondes avant de réessayer, en espaçant les tentatives (attente exponentielle).\n\nLes limites du plan s’appliquent aussi : nombre de QR codes dynamiques, de règles par QR code, de changements programmés et durée d’historique des statistiques. Une limite atteinte répond `403` avec le code `plan_limit`.\n\n## Pagination\n\n`GET /qr` renvoie au plus `limit` éléments (50 par défaut, 200 au plus), du plus récent au plus ancien, et `next_cursor`. Pour la page suivante, repassez cette valeur dans `cursor`. `next_cursor` vaut `null` sur la dernière page.\n\n```bash\ncurl \"https://www.qravate.com/api/v1/qr?limit=100&cursor=2026-10-02T09:14:00.000Z\" -H \"Authorization: Bearer sk_…\"\n```\n\n## Erreurs\n\nUne erreur répond avec un statut HTTP 4xx et un corps de la même forme :\n\n```json\n{ \"error\": { \"code\": \"plan_limit\", \"message\": \"Limite de votre plan atteinte (500 QR codes dynamiques).\" } }\n```\n\n`message` est rédigé pour être montré tel quel, dans la langue demandée par l’en-tête `Accept-Language` (anglais par défaut, français sur demande) ; `code` est stable et sert à vos traitements.\n\n| Statut | Code | Signification |\n|---|---|---|\n| 400 | `invalid_request` | Paramètre manquant ou invalide, JSON mal formé. |\n| 401 | `unauthorized` | Clé absente, invalide ou révoquée. |\n| 403 | `plan_required` | Le plan de l’espace n’inclut pas l’API. |\n| 403 | `plan_limit` | Limite du plan atteinte (QR codes, règles, changements programmés). |\n| 403 | `read_only` | Abonnement terminé : l’espace est en lecture seule. |\n| 403 | `blocked` | QR code bloqué par l’équipe anti-abus. |\n| 404 | `not_found` | QR code, changement programmé ou ressource introuvable dans cet espace. |\n| 409 | `deleted` | QR code supprimé : restaurez-le depuis l’application. |\n| 422 | `destination_blocked` | Destination présente sur une liste de sites dangereux. |\n| 429 | `rate_limited` | Plus de 120 requêtes par minute. |\n\n## QR codes et états\n\nUn QR code a un `id` (identifiant d’API) et un `code` (la partie courte de `short_url`). Il redirige vers une URL (`type: url`) ou affiche une page hébergée (`type: page` : menu, PDF, carte de contact ou liste de liens).\n\n| État | Au scan |\n|---|---|\n| `active` | Redirige vers la destination, ou applique les règles. |\n| `paused` | Affiche une page « QR code temporairement indisponible », sans rediriger. |\n| `deleted` | Supprimé, restaurable 30 jours depuis l’application, puis effacé. |\n| `blocked` | Bloqué par l’équipe anti-abus ; seul le support peut le débloquer. |\n\nUn changement de destination, d’état ou de règles s’applique partout en une minute environ.\n\n## Règles de redirection\n\n`rules` est une liste ordonnée : la première règle active dont toutes les conditions sont remplies l’emporte, sinon la destination principale s’applique. Une liste vide retire les règles.\n\n```json\n{\n  \"rules\": [\n    { \"name\": \"App Store\", \"when\": { \"os\": [\"ios\"] }, \"to\": [{ \"url\": \"https://apps.apple.com/…\" }] },\n    { \"name\": \"Menu anglais\", \"when\": { \"lang\": [\"en\"], \"time\": { \"from\": \"11:30\", \"to\": \"15:00\" } }, \"to\": [{ \"url\": \"https://exemple.fr/en\" }] },\n    { \"name\": \"Test A/B\", \"when\": {}, \"to\": [{ \"url\": \"https://exemple.fr/a\", \"weight\": 50 }, { \"url\": \"https://exemple.fr/b\", \"weight\": 50 }] }\n  ],\n  \"rules_clock\": \"paris\"\n}\n```\n\n| Condition | Valeurs |\n|---|---|\n| `device` | `mobile`, `tablet`, `desktop` |\n| `os` | `ios`, `android`, `windows`, `macos`, `linux`, `other` |\n| `app` | `instagram`, `facebook`, `messenger`, `linkedin`, `tiktok`, `snapchat`, `google`, `wechat`, `line`, `browser` |\n| `lang` | Codes de langue (`fr`, `en`…) |\n| `country` | Codes pays ISO 3166-1 (`FR`, `BE`…) |\n| `weekday` | 1 = lundi … 7 = dimanche |\n| `time` | `{ \"from\": \"HH:MM\", \"to\": \"HH:MM\" }` |\n| `date` | `{ \"from\": \"AAAA-MM-JJ\", \"to\": \"AAAA-MM-JJ\" }`, bornes incluses |\n\n`rules_clock` choisit l’heure des conditions `weekday`, `time` et `date` : `paris` (par défaut) ou `scanner`, le fuseau de la personne qui scanne. De 2 à 4 destinations avec `weight` (somme 100) font un test A/B, à partir du plan Pro. Chaque destination passe le contrôle anti-abus. Nombre de règles par QR code : 5 avec Essentiel, 10 avec Pro et Max.\n\n## Paramètres UTM\n\n`utm` vaut `true` pour ajouter `utm_source=qravate&utm_medium=qr` et le nom du QR code en `utm_campaign`, un objet `{ source, medium, campaign, content }` pour les personnaliser, `false` pour les retirer. Ils sont désactivés par défaut dans l’API, pour ne pas changer l’URL finale d’une intégration existante.\n\nUne destination qui contient déjà un paramètre `utm_*` n’est jamais modifiée. `served_destination` donne l’adresse réellement ouverte au scan.\n\n## Changements programmés\n\n`POST /qr/{id}/schedules` programme une nouvelle destination à une date donnée (ISO 8601 avec fuseau, par exemple `2026-06-21T08:00:00+02:00`). Le changement s’applique dans le quart d’heure qui suit, d’une minute à deux ans à l’avance, 5 changements en attente au plus par QR code. Un changement échoué passe à `failed`, avec la raison dans `error`.\n\n## Statistiques\n\n`GET /stats` et `GET /qr/{id}/stats` acceptent `from` et `to` (AAAA-MM-JJ, jours de Paris, 30 derniers jours par défaut). La période est ramenée à l’historique du plan : 365 jours avec Essentiel, 3 ans avec Pro et Max.\n\nLa réponse donne les scans et les visiteurs uniques jour par jour, leurs totaux, et la répartition par pays, ville, appareil, système, navigateur, langue et règle appliquée. Les visiteurs uniques sont estimés sans cookie ni identifiant stocké.\n\n## Webhooks\n\nLes webhooks préviennent votre serveur d’un événement, sans scruter l’API. Abonnez une URL en `https` depuis [API et webhooks](/app/api) ou avec `POST /webhooks`.\n\n| Événement | Envoyé quand |\n|---|---|\n| `qr.created` | Un QR code est créé (application, API, import ou assistant IA). |\n| `qr.destination_changed` | La destination ou la page hébergée change, y compris par un changement programmé. |\n| `qr.state_changed` | Un QR code est mis en pause, réactivé ou supprimé. |\n| `scans.threshold` | Un QR code atteint `scan_threshold` scans au total ; vérifié toutes les heures, une seule fois par QR code et par webhook. |\n\nAucun événement n’est envoyé à chaque scan. Chaque envoi est un `POST` JSON :\n\n```json\n{ \"event\": \"qr.destination_changed\", \"created_at\": \"2026-11-14T10:02:11.000Z\", \"data\": { \"id\": \"…\", \"code\": \"aB3x9Q\", \"destination\": \"https://exemple.fr/nouvelle-offre\" } }\n```\n\n### Vérifier la signature\n\nL’en-tête `X-Webhook-Signature: t=1763114531,v1=5d41…` signe chaque envoi. `v1` est le HMAC-SHA256 hexadécimal de `t + \".\" + corps brut`, avec le secret du webhook (renvoyé une seule fois à sa création). Refusez un envoi dont la signature ne correspond pas, ou dont `t` a plus de cinq minutes.\n\n```js\nimport { createHmac, timingSafeEqual } from 'node:crypto';\n\nexport function verify(rawBody, header, secret) {\n  const { t, v1 } = Object.fromEntries(header.split(',').map((p) => p.split('=')));\n  const expected = createHmac('sha256', secret).update(`${t}.${rawBody}`).digest('hex');\n  const fresh = Math.abs(Date.now() / 1000 - Number(t)) < 300;\n  return fresh && timingSafeEqual(Buffer.from(expected), Buffer.from(v1));\n}\n```\n\n### Réponses et nouvelles tentatives\n\nRépondez `2xx` en moins de 10 secondes. Après 20 échecs consécutifs, le webhook est désactivé : recréez-le une fois votre serveur réparé. Répondez `410` pour vous désabonner : c’est ce que font Zapier et Make quand un scénario est supprimé.\n\n## Assistants IA (MCP)\n\nLe serveur MCP, `https://www.qravate.com/mcp`, branche Claude, ChatGPT, Le Chat, Gemini CLI, Cursor ou tout client compatible. Le mode d’emploi pas à pas est sur la page [QR code et IA](/ai).\n\nIl crée des QR codes avec un design (style, couleurs, icône ou logo, texte d’appel), change une destination ou un design, programme un changement et lit les statistiques. La connexion passe par OAuth : aucune clé à copier, la personne peut créer son compte pendant la connexion, et l’accès en écriture se donne à part. Les fonctions liées à un plan (règles, comparaison, export, statistiques avancées) répondent avec le plan qui les inclut, et le nombre d’actions par jour dépend du plan (30 en Gratuit, 300 en Essentiel, 5 000 en Pro et Max). Les connexions se gèrent dans [Assistants IA](/app/connections).\n\nSans connecteur, un assistant peut aussi donner un lien qui ouvre le générateur déjà rempli : `https://www.qravate.com/generator#url=…&style=…&icon=…&cta=…` (voir [QR code et IA](/ai)).\n\nLes outils de création renvoient le QR code en SVG et une carte interactive (extension MCP Apps) : Claude et ChatGPT l’affichent dans la conversation, avec téléchargement PNG et SVG. Les icônes prédéfinies sont listées par l’outil `list_design_options`, et utilisables dans l’API avec `design.logo.icon`.\n\n## Zapier, n8n et Make\n\nLes connecteurs Zapier, n8n et Make utilisent cette API et la même clé : déclencheurs sur les événements des webhooks, actions pour créer un QR code, changer sa destination, le mettre en pause ou lire ses statistiques. Ils s’abonnent et se désabonnent seuls avec `POST /webhooks` et `DELETE /webhooks/{id}`.\n\n## Apps de boutique (Integrations)\n\nLes apps WooCommerce, PrestaShop et Shopify utilisent une API à part, `https://www.qravate.com/api/integrations/v1`, décrite dans la section « Integrations ». Elle est ouverte à tous les plans, Gratuit compris, mais ne fait qu’une chose : synchroniser le catalogue de la boutique.\n\n- **Connexion** : OAuth 2.1 avec PKCE, inscription dynamique du client (`https://www.qravate.com/oauth/register`), autorisation `https://www.qravate.com/oauth/authorize` avec `scope=products:sync` et, pour l’affichage, `platform=woocommerce`, `prestashop` ou `shopify`. La personne choisit l’espace de travail ; aucune clé à copier.\n- **Portée** : le jeton n’ouvre que les routes Integrations. Une clé `sk_…` y est refusée, et ce jeton est refusé sur `/api/v1` et sur le serveur MCP.\n- **Synchronisation** : la boutique envoie le GTIN, le nom, l’image et l’URL de la fiche (`PUT /products/{gtin}`, idempotent, ou `POST /products:batch` par paquets de 50 pour la synchronisation initiale ; `GET /products` relit le catalogue page par page). Tout le catalogue est importé ; chaque produit reçoit son QR code GS1 dans la limite de produits GS1 du plan. Au-delà, la réponse porte `status: quota_reached` et un objet `quota` avec le lien des tarifs.\n- **QRavate fait foi** : l’URL de la fiche ne sert de lien par défaut qu’à la création du QR code. Ensuite, les liens se modifient dans QRavate ; une nouvelle synchronisation met à jour le nom, l’image et l’URL du catalogue, jamais le QR code.\n- **Déconnexion** : `DELETE /connection`, ou depuis [Intégrations](/app/integrations) dans l’espace. Le catalogue importé et ses QR codes restent.\n\n## Versions\n\nL’API est en version 1, dans le chemin `/api/v1`. Nous pouvons ajouter des champs aux réponses, des paramètres facultatifs et des événements de webhook sans changer de version : ignorez les champs que vous ne connaissez pas. Un changement incompatible passera par une version 2, annoncée à l’avance par e-mail aux propriétaires de clés.\n",
     "contact": {
       "name": "Support QRavate",
       "email": "contact@qravate.com",
@@ -1808,6 +1808,171 @@
                   "error": {
                     "code": "not_found",
                     "message": "Produit introuvable dans le catalogue de cet espace : envoyez-le d’abord (PUT)."
+                  }
+                }
+              }
+            }
+          },
+          "429": {
+            "description": "Plus de 120 requêtes par minute pour cette boutique.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                },
+                "example": {
+                  "error": {
+                    "code": "rate_limited",
+                    "message": "Limite de 120 requêtes par minute atteinte."
+                  }
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/products": {
+      "servers": [
+        {
+          "url": "https://www.qravate.com/api/integrations/v1",
+          "description": "API des apps de boutique"
+        }
+      ],
+      "get": {
+        "operationId": "listProducts",
+        "tags": [
+          "Integrations"
+        ],
+        "summary": "Lister le catalogue",
+        "description": "Les produits du catalogue de l’espace, par GTIN croissant, sans les images du QR code (lisez un produit avec `GET /products/{gtin}`). Page suivante : repassez `next_cursor` dans `cursor` ; `null` à la dernière page.",
+        "security": [
+          {
+            "shopOAuth": [
+              "products:sync"
+            ]
+          }
+        ],
+        "parameters": [
+          {
+            "name": "limit",
+            "in": "query",
+            "description": "Produits par page, de 1 à 100.",
+            "schema": {
+              "type": "integer",
+              "minimum": 1,
+              "maximum": 100,
+              "default": 50
+            }
+          },
+          {
+            "name": "cursor",
+            "in": "query",
+            "description": "Le `next_cursor` de la page précédente.",
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "waiting",
+            "in": "query",
+            "description": "`true` : seulement les produits sans QR code (quota atteint, en file ou en erreur) ; `false` : seulement ceux qui en ont un.",
+            "schema": {
+              "type": "boolean"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Une page du catalogue.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "properties": {
+                    "data": {
+                      "type": "array",
+                      "items": {
+                        "$ref": "#/components/schemas/ShopProduct"
+                      }
+                    },
+                    "next_cursor": {
+                      "type": [
+                        "string",
+                        "null"
+                      ]
+                    }
+                  }
+                },
+                "example": {
+                  "data": [
+                    {
+                      "gtin": "03760123456784",
+                      "name": "Confiture de fraises 250 g",
+                      "image_url": "https://boutique.exemple.fr/wp-content/uploads/confiture.jpg",
+                      "product_url": "https://boutique.exemple.fr/produit/confiture-fraises",
+                      "status": "active",
+                      "qr": {
+                        "id": "q_8f2k1d0c",
+                        "code": "aB3x9Q",
+                        "name": "Confiture de fraises 250 g",
+                        "gs1_link": "HTTPS://QRAVATE.PAGE/aB3x9Q/01/03760123456784",
+                        "default_link": "https://boutique.exemple.fr/produit/confiture-fraises"
+                      },
+                      "elabel_url": null,
+                      "manage_url": "https://www.qravate.com/app/products/q_8f2k1d0c",
+                      "created_at": "2026-12-01T09:30:00.000Z",
+                      "updated_at": "2026-12-01T09:30:00.000Z"
+                    }
+                  ],
+                  "next_cursor": null
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Paramètre invalide (`invalid_limit`, `invalid_filter`, ou curseur qui n’est pas un GTIN : `invalid_gtin`).",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                },
+                "example": {
+                  "error": {
+                    "code": "invalid_limit",
+                    "message": "limit doit être un entier entre 1 et 100."
+                  }
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Jeton absent, expiré ou révoqué, ou boutique déconnectée (`connection_revoked`).",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                },
+                "example": {
+                  "error": {
+                    "code": "connection_revoked",
+                    "message": "Cette boutique a été déconnectée : reconnectez-la depuis son app."
+                  }
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Jeton sans la portée `products:sync` (`insufficient_scope`), ou personne qui a connecté la boutique sans droit d’écriture dans l’espace.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                },
+                "example": {
+                  "error": {
+                    "code": "insufficient_scope",
+                    "message": "Ce jeton ne permet pas la synchronisation des produits : connectez la boutique depuis son app."
                   }
                 }
               }
