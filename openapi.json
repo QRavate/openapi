@@ -4,7 +4,7 @@
     "title": "API QRavate",
     "version": "1.0.0",
     "summary": "QR codes dynamiques, règles de redirection, changements programmés, statistiques et webhooks.",
-    "description": "L’API REST de QRavate crée des QR codes dynamiques, change leur destination après impression, programme des changements et lit les statistiques de scans. Elle reçoit et renvoie du JSON, utilise les codes HTTP habituels et s’authentifie par clé secrète.\n\nElle est incluse à partir du plan Pro. Les mêmes règles que l’application s’appliquent : limites du plan, contrôle anti-abus des destinations, isolation entre espaces de travail.\n\n## Démarrage rapide\n\n1. Dans votre espace, ouvrez [API et webhooks](/app/api) et créez une clé. Elle commence par `sk_` et ne s’affiche qu’une fois : rangez-la dans un gestionnaire de secrets.\n2. Vérifiez la clé avec `GET /me`, qui renvoie l’espace et le plan liés.\n3. Créez votre premier QR code :\n\n```bash\ncurl -X POST https://www.qravate.com/api/v1/qr \\\n  -H \"Authorization: Bearer sk_…\" \\\n  -H \"Content-Type: application/json\" \\\n  -d '{\"name\":\"Affiche vitrine\",\"destination\":\"https://exemple.fr/offre\"}'\n```\n\nLa réponse contient `short_url`, l’adresse encodée dans le QR code, et `id`, à réutiliser dans les autres appels. Téléchargez l’image avec `GET /qr/{id}/image.svg`, imprimez-la, puis changez la destination quand vous voulez avec `PATCH /qr/{id}` : le code imprimé ne change pas.\n\n## Authentification\n\nChaque requête porte la clé dans l’en-tête `Authorization` :\n\n```http\nAuthorization: Bearer sk_…\n```\n\nL’en-tête `X-API-Key: sk_…` est aussi accepté, pour les outils qui ne savent pas envoyer de jeton « Bearer ». Une clé donne accès à un seul espace de travail, en lecture et en écriture. Elle se révoque à tout moment depuis [API et webhooks](/app/api) ; une clé révoquée répond `401` immédiatement.\n\nN’appelez jamais l’API depuis un navigateur ou une application mobile avec votre clé : elle serait lisible par tous. Passez par votre serveur.\n\n## Limites de débit\n\n120 requêtes par minute et par clé, et 300 créations de QR codes par heure et par espace. Au-delà, l’API répond `429` avec le code `rate_limited` : attendez quelques secondes avant de réessayer, en espaçant les tentatives (attente exponentielle).\n\nLes limites du plan s’appliquent aussi : nombre de QR codes dynamiques, de règles par QR code, de changements programmés et durée d’historique des statistiques. Une limite atteinte répond `403` avec le code `plan_limit`.\n\n## Pagination\n\n`GET /qr` renvoie au plus `limit` éléments (50 par défaut, 200 au plus), du plus récent au plus ancien, et `next_cursor`. Pour la page suivante, repassez cette valeur dans `cursor`. `next_cursor` vaut `null` sur la dernière page.\n\n```bash\ncurl \"https://www.qravate.com/api/v1/qr?limit=100&cursor=2026-10-02T09:14:00.000Z\" -H \"Authorization: Bearer sk_…\"\n```\n\n## Erreurs\n\nUne erreur répond avec un statut HTTP 4xx et un corps de la même forme :\n\n```json\n{ \"error\": { \"code\": \"plan_limit\", \"message\": \"Limite de votre plan atteinte (500 QR codes dynamiques).\" } }\n```\n\n`message` est rédigé pour être montré tel quel, dans la langue demandée par l’en-tête `Accept-Language` (anglais par défaut, français sur demande) ; `code` est stable et sert à vos traitements.\n\n| Statut | Code | Signification |\n|---|---|---|\n| 400 | `invalid_request` | Paramètre manquant ou invalide, JSON mal formé. |\n| 401 | `unauthorized` | Clé absente, invalide ou révoquée. |\n| 403 | `plan_required` | Le plan de l’espace n’inclut pas l’API. |\n| 403 | `plan_limit` | Limite du plan atteinte (QR codes, règles, changements programmés). |\n| 403 | `read_only` | Abonnement terminé : l’espace est en lecture seule. |\n| 403 | `blocked` | QR code bloqué par l’équipe anti-abus. |\n| 404 | `not_found` | QR code, changement programmé ou ressource introuvable dans cet espace. |\n| 409 | `deleted` | QR code supprimé : restaurez-le depuis l’application. |\n| 422 | `destination_blocked` | Destination présente sur une liste de sites dangereux. |\n| 429 | `rate_limited` | Plus de 120 requêtes par minute. |\n\n## QR codes et états\n\nUn QR code a un `id` (identifiant d’API) et un `code` (la partie courte de `short_url`). Il redirige vers une URL (`type: url`) ou affiche une page hébergée (`type: page` : menu, PDF, carte de contact ou liste de liens).\n\n| État | Au scan |\n|---|---|\n| `active` | Redirige vers la destination, ou applique les règles. |\n| `paused` | Affiche une page « QR code temporairement indisponible », sans rediriger. |\n| `deleted` | Supprimé, restaurable 30 jours depuis l’application, puis effacé. |\n| `blocked` | Bloqué par l’équipe anti-abus ; seul le support peut le débloquer. |\n\nUn changement de destination, d’état ou de règles s’applique partout en une minute environ.\n\n## Règles de redirection\n\n`rules` est une liste ordonnée : la première règle active dont toutes les conditions sont remplies l’emporte, sinon la destination principale s’applique. Une liste vide retire les règles.\n\n```json\n{\n  \"rules\": [\n    { \"name\": \"App Store\", \"when\": { \"os\": [\"ios\"] }, \"to\": [{ \"url\": \"https://apps.apple.com/…\" }] },\n    { \"name\": \"Menu anglais\", \"when\": { \"lang\": [\"en\"], \"time\": { \"from\": \"11:30\", \"to\": \"15:00\" } }, \"to\": [{ \"url\": \"https://exemple.fr/en\" }] },\n    { \"name\": \"Test A/B\", \"when\": {}, \"to\": [{ \"url\": \"https://exemple.fr/a\", \"weight\": 50 }, { \"url\": \"https://exemple.fr/b\", \"weight\": 50 }] }\n  ],\n  \"rules_clock\": \"paris\"\n}\n```\n\n| Condition | Valeurs |\n|---|---|\n| `device` | `mobile`, `tablet`, `desktop` |\n| `os` | `ios`, `android`, `windows`, `macos`, `linux`, `other` |\n| `app` | `instagram`, `facebook`, `messenger`, `linkedin`, `tiktok`, `snapchat`, `google`, `wechat`, `line`, `browser` |\n| `lang` | Codes de langue (`fr`, `en`…) |\n| `country` | Codes pays ISO 3166-1 (`FR`, `BE`…) |\n| `weekday` | 1 = lundi … 7 = dimanche |\n| `time` | `{ \"from\": \"HH:MM\", \"to\": \"HH:MM\" }` |\n| `date` | `{ \"from\": \"AAAA-MM-JJ\", \"to\": \"AAAA-MM-JJ\" }`, bornes incluses |\n\n`rules_clock` choisit l’heure des conditions `weekday`, `time` et `date` : `paris` (par défaut) ou `scanner`, le fuseau de la personne qui scanne. De 2 à 4 destinations avec `weight` (somme 100) font un test A/B, à partir du plan Pro. Chaque destination passe le contrôle anti-abus. Nombre de règles par QR code : 5 avec Essentiel, 10 avec Pro et Max.\n\n## Paramètres UTM\n\n`utm` vaut `true` pour ajouter `utm_source=qravate&utm_medium=qr` et le nom du QR code en `utm_campaign`, un objet `{ source, medium, campaign, content }` pour les personnaliser, `false` pour les retirer. Ils sont désactivés par défaut dans l’API, pour ne pas changer l’URL finale d’une intégration existante.\n\nUne destination qui contient déjà un paramètre `utm_*` n’est jamais modifiée. `served_destination` donne l’adresse réellement ouverte au scan.\n\n## Changements programmés\n\n`POST /qr/{id}/schedules` programme une nouvelle destination à une date donnée (ISO 8601 avec fuseau, par exemple `2026-06-21T08:00:00+02:00`). Le changement s’applique dans le quart d’heure qui suit, d’une minute à deux ans à l’avance, 5 changements en attente au plus par QR code. Un changement échoué passe à `failed`, avec la raison dans `error`.\n\n## Statistiques\n\n`GET /stats` et `GET /qr/{id}/stats` acceptent `from` et `to` (AAAA-MM-JJ, jours de Paris, 30 derniers jours par défaut). La période est ramenée à l’historique du plan : 365 jours avec Essentiel, 3 ans avec Pro et Max.\n\nLa réponse donne les scans et les visiteurs uniques jour par jour, leurs totaux, et la répartition par pays, ville, appareil, système, navigateur, langue et règle appliquée. Les visiteurs uniques sont estimés sans cookie ni identifiant stocké.\n\n## Webhooks\n\nLes webhooks préviennent votre serveur d’un événement, sans scruter l’API. Abonnez une URL en `https` depuis [API et webhooks](/app/api) ou avec `POST /webhooks`.\n\n| Événement | Envoyé quand |\n|---|---|\n| `qr.created` | Un QR code est créé (application, API, import ou assistant IA). |\n| `qr.destination_changed` | La destination ou la page hébergée change, y compris par un changement programmé. |\n| `qr.state_changed` | Un QR code est mis en pause, réactivé ou supprimé. |\n| `scans.threshold` | Un QR code atteint `scan_threshold` scans au total ; vérifié toutes les heures, une seule fois par QR code et par webhook. |\n\nAucun événement n’est envoyé à chaque scan. Chaque envoi est un `POST` JSON :\n\n```json\n{ \"event\": \"qr.destination_changed\", \"created_at\": \"2026-11-14T10:02:11.000Z\", \"data\": { \"id\": \"…\", \"code\": \"aB3x9Q\", \"destination\": \"https://exemple.fr/nouvelle-offre\" } }\n```\n\n### Vérifier la signature\n\nL’en-tête `X-Webhook-Signature: t=1763114531,v1=5d41…` signe chaque envoi. `v1` est le HMAC-SHA256 hexadécimal de `t + \".\" + corps brut`, avec le secret du webhook (renvoyé une seule fois à sa création). Refusez un envoi dont la signature ne correspond pas, ou dont `t` a plus de cinq minutes.\n\n```js\nimport { createHmac, timingSafeEqual } from 'node:crypto';\n\nexport function verify(rawBody, header, secret) {\n  const { t, v1 } = Object.fromEntries(header.split(',').map((p) => p.split('=')));\n  const expected = createHmac('sha256', secret).update(`${t}.${rawBody}`).digest('hex');\n  const fresh = Math.abs(Date.now() / 1000 - Number(t)) < 300;\n  return fresh && timingSafeEqual(Buffer.from(expected), Buffer.from(v1));\n}\n```\n\n### Réponses et nouvelles tentatives\n\nRépondez `2xx` en moins de 10 secondes. Après 20 échecs consécutifs, le webhook est désactivé : recréez-le une fois votre serveur réparé. Répondez `410` pour vous désabonner : c’est ce que font Zapier et Make quand un scénario est supprimé.\n\n## Assistants IA (MCP)\n\nLe serveur MCP, `https://www.qravate.com/mcp`, branche Claude, ChatGPT, Le Chat, Gemini CLI, Cursor ou tout client compatible. Le mode d’emploi pas à pas est sur la page [QR code et IA](/ai).\n\nIl crée des QR codes avec un design (style, couleurs, icône ou logo, texte d’appel), change une destination ou un design, programme un changement et lit les statistiques. La connexion passe par OAuth : aucune clé à copier, la personne peut créer son compte pendant la connexion, et l’accès en écriture se donne à part. Les fonctions liées à un plan (règles, comparaison, export, statistiques avancées) répondent avec le plan qui les inclut, et le nombre d’actions par jour dépend du plan (30 en Gratuit, 300 en Essentiel, 5 000 en Pro et Max). Les connexions se gèrent dans [Assistants IA](/app/connections).\n\nSans connecteur, un assistant peut aussi donner un lien qui ouvre le générateur déjà rempli : `https://www.qravate.com/generator#url=…&style=…&icon=…&cta=…` (voir [QR code et IA](/ai)).\n\nLes outils de création renvoient le QR code en SVG et une carte interactive (extension MCP Apps) : Claude et ChatGPT l’affichent dans la conversation, avec téléchargement PNG et SVG. Les icônes prédéfinies sont listées par l’outil `list_design_options`, et utilisables dans l’API avec `design.logo.icon`.\n\n## Zapier, n8n et Make\n\nLes connecteurs Zapier, n8n et Make utilisent cette API et la même clé : déclencheurs sur les événements des webhooks, actions pour créer un QR code, changer sa destination, le mettre en pause ou lire ses statistiques. Ils s’abonnent et se désabonnent seuls avec `POST /webhooks` et `DELETE /webhooks/{id}`.\n\n## Apps de boutique (Integrations)\n\nLes apps WooCommerce, PrestaShop et Shopify utilisent une API à part, `https://www.qravate.com/api/integrations/v1`, décrite dans la section « Integrations ». Elle est ouverte à tous les plans, Gratuit compris, mais ne fait qu’une chose : synchroniser le catalogue de la boutique.\n\n- **Connexion** : OAuth 2.1 avec PKCE, inscription dynamique du client (`https://www.qravate.com/oauth/register`), autorisation `https://www.qravate.com/oauth/authorize` avec `scope=products:sync` et, pour l’affichage, `platform=woocommerce`, `prestashop` ou `shopify`. La personne choisit l’espace de travail ; aucune clé à copier.\n- **Portée** : le jeton n’ouvre que les routes Integrations. Une clé `sk_…` y est refusée, et ce jeton est refusé sur `/api/v1` et sur le serveur MCP.\n- **Synchronisation** : la boutique envoie le GTIN, le nom, l’image et l’URL de la fiche (`PUT /products/{gtin}`, idempotent, ou `POST /products:batch` par paquets de 50 pour la synchronisation initiale). Tout le catalogue est importé ; chaque produit reçoit son QR code GS1 dans la limite de produits GS1 du plan. Au-delà, la réponse porte `status: quota_reached` et un objet `quota` avec le lien des tarifs.\n- **QRavate fait foi** : l’URL de la fiche ne sert de lien par défaut qu’à la création du QR code. Ensuite, les liens se modifient dans QRavate ; une nouvelle synchronisation met à jour le nom, l’image et l’URL du catalogue, jamais le QR code.\n- **Déconnexion** : `DELETE /connection`, ou depuis [Intégrations](/app/integrations) dans l’espace. Le catalogue importé et ses QR codes restent.\n\n## Versions\n\nL’API est en version 1, dans le chemin `/api/v1`. Nous pouvons ajouter des champs aux réponses, des paramètres facultatifs et des événements de webhook sans changer de version : ignorez les champs que vous ne connaissez pas. Un changement incompatible passera par une version 2, annoncée à l’avance par e-mail aux propriétaires de clés.\n",
+    "description": "L’API REST de QRavate crée des QR codes dynamiques, change leur destination après impression, programme des changements et lit les statistiques de scans. Elle reçoit et renvoie du JSON, utilise les codes HTTP habituels et s’authentifie par clé secrète.\n\nElle est incluse à partir du plan Essentiel ; les webhooks créés dans l’espace client, à partir du plan Pro. Les mêmes règles que l’application s’appliquent : limites du plan, contrôle anti-abus des destinations, isolation entre espaces de travail.\n\n## Démarrage rapide\n\n1. Dans votre espace, ouvrez [API et webhooks](/app/api) et créez une clé. Elle commence par `sk_` et ne s’affiche qu’une fois : rangez-la dans un gestionnaire de secrets.\n2. Vérifiez la clé avec `GET /me`, qui renvoie l’espace et le plan liés.\n3. Créez votre premier QR code :\n\n```bash\ncurl -X POST https://www.qravate.com/api/v1/qr \\\n  -H \"Authorization: Bearer sk_…\" \\\n  -H \"Content-Type: application/json\" \\\n  -d '{\"name\":\"Affiche vitrine\",\"destination\":\"https://exemple.fr/offre\"}'\n```\n\nLa réponse contient `short_url`, l’adresse encodée dans le QR code, et `id`, à réutiliser dans les autres appels. Téléchargez l’image avec `GET /qr/{id}/image.svg`, imprimez-la, puis changez la destination quand vous voulez avec `PATCH /qr/{id}` : le code imprimé ne change pas.\n\n## Authentification\n\nChaque requête porte la clé dans l’en-tête `Authorization` :\n\n```http\nAuthorization: Bearer sk_…\n```\n\nL’en-tête `X-API-Key: sk_…` est aussi accepté, pour les outils qui ne savent pas envoyer de jeton « Bearer ». Une clé donne accès à un seul espace de travail, en lecture et en écriture. Elle se révoque à tout moment depuis [API et webhooks](/app/api) ; une clé révoquée répond `401` immédiatement.\n\nN’appelez jamais l’API depuis un navigateur ou une application mobile avec votre clé : elle serait lisible par tous. Passez par votre serveur.\n\n## Limites de débit\n\n120 requêtes par minute et par clé, et 300 créations de QR codes par heure et par espace. Au-delà, l’API répond `429` avec le code `rate_limited` : attendez quelques secondes avant de réessayer, en espaçant les tentatives (attente exponentielle).\n\nLes limites du plan s’appliquent aussi : nombre de QR codes dynamiques, de règles par QR code, de changements programmés et durée d’historique des statistiques. Une limite atteinte répond `403` avec le code `plan_limit`.\n\n## Pagination\n\n`GET /qr` renvoie au plus `limit` éléments (50 par défaut, 200 au plus), du plus récent au plus ancien, et `next_cursor`. Pour la page suivante, repassez cette valeur dans `cursor`. `next_cursor` vaut `null` sur la dernière page.\n\n```bash\ncurl \"https://www.qravate.com/api/v1/qr?limit=100&cursor=2026-10-02T09:14:00.000Z\" -H \"Authorization: Bearer sk_…\"\n```\n\n## Erreurs\n\nUne erreur répond avec un statut HTTP 4xx et un corps de la même forme :\n\n```json\n{ \"error\": { \"code\": \"plan_limit\", \"message\": \"Limite de votre plan atteinte (500 QR codes dynamiques).\" } }\n```\n\n`message` est rédigé pour être montré tel quel, dans la langue demandée par l’en-tête `Accept-Language` (anglais par défaut, français sur demande) ; `code` est stable et sert à vos traitements.\n\n| Statut | Code | Signification |\n|---|---|---|\n| 400 | `invalid_request` | Paramètre manquant ou invalide, JSON mal formé. |\n| 401 | `unauthorized` | Clé absente, invalide ou révoquée. |\n| 403 | `plan_required` | Le plan de l’espace n’inclut pas l’API. |\n| 403 | `plan_limit` | Limite du plan atteinte (QR codes, règles, changements programmés). |\n| 403 | `read_only` | Abonnement terminé : l’espace est en lecture seule. |\n| 403 | `blocked` | QR code bloqué par l’équipe anti-abus. |\n| 404 | `not_found` | QR code, changement programmé ou ressource introuvable dans cet espace. |\n| 409 | `deleted` | QR code supprimé : restaurez-le depuis l’application. |\n| 422 | `destination_blocked` | Destination présente sur une liste de sites dangereux. |\n| 429 | `rate_limited` | Plus de 120 requêtes par minute. |\n\n## QR codes et états\n\nUn QR code a un `id` (identifiant d’API) et un `code` (la partie courte de `short_url`). Il redirige vers une URL (`type: url`) ou affiche une page hébergée (`type: page` : menu, PDF, carte de contact ou liste de liens).\n\n| État | Au scan |\n|---|---|\n| `active` | Redirige vers la destination, ou applique les règles. |\n| `paused` | Affiche une page « QR code temporairement indisponible », sans rediriger. |\n| `deleted` | Supprimé, restaurable 30 jours depuis l’application, puis effacé. |\n| `blocked` | Bloqué par l’équipe anti-abus ; seul le support peut le débloquer. |\n\nUn changement de destination, d’état ou de règles s’applique partout en une minute environ.\n\n## Règles de redirection\n\n`rules` est une liste ordonnée : la première règle active dont toutes les conditions sont remplies l’emporte, sinon la destination principale s’applique. Une liste vide retire les règles.\n\n```json\n{\n  \"rules\": [\n    { \"name\": \"App Store\", \"when\": { \"os\": [\"ios\"] }, \"to\": [{ \"url\": \"https://apps.apple.com/…\" }] },\n    { \"name\": \"Menu anglais\", \"when\": { \"lang\": [\"en\"], \"time\": { \"from\": \"11:30\", \"to\": \"15:00\" } }, \"to\": [{ \"url\": \"https://exemple.fr/en\" }] },\n    { \"name\": \"Test A/B\", \"when\": {}, \"to\": [{ \"url\": \"https://exemple.fr/a\", \"weight\": 50 }, { \"url\": \"https://exemple.fr/b\", \"weight\": 50 }] }\n  ],\n  \"rules_clock\": \"paris\"\n}\n```\n\n| Condition | Valeurs |\n|---|---|\n| `device` | `mobile`, `tablet`, `desktop` |\n| `os` | `ios`, `android`, `windows`, `macos`, `linux`, `other` |\n| `app` | `instagram`, `facebook`, `messenger`, `linkedin`, `tiktok`, `snapchat`, `google`, `wechat`, `line`, `browser` |\n| `lang` | Codes de langue (`fr`, `en`…) |\n| `country` | Codes pays ISO 3166-1 (`FR`, `BE`…) |\n| `weekday` | 1 = lundi … 7 = dimanche |\n| `time` | `{ \"from\": \"HH:MM\", \"to\": \"HH:MM\" }` |\n| `date` | `{ \"from\": \"AAAA-MM-JJ\", \"to\": \"AAAA-MM-JJ\" }`, bornes incluses |\n\n`rules_clock` choisit l’heure des conditions `weekday`, `time` et `date` : `paris` (par défaut) ou `scanner`, le fuseau de la personne qui scanne. De 2 à 4 destinations avec `weight` (somme 100) font un test A/B, à partir du plan Pro. Chaque destination passe le contrôle anti-abus. Nombre de règles par QR code : 5 avec Essentiel, 10 avec Pro et Max.\n\n## Paramètres UTM\n\n`utm` vaut `true` pour ajouter `utm_source=qravate&utm_medium=qr` et le nom du QR code en `utm_campaign`, un objet `{ source, medium, campaign, content }` pour les personnaliser, `false` pour les retirer. Ils sont désactivés par défaut dans l’API, pour ne pas changer l’URL finale d’une intégration existante.\n\nUne destination qui contient déjà un paramètre `utm_*` n’est jamais modifiée. `served_destination` donne l’adresse réellement ouverte au scan.\n\n## Changements programmés\n\n`POST /qr/{id}/schedules` programme une nouvelle destination à une date donnée (ISO 8601 avec fuseau, par exemple `2026-06-21T08:00:00+02:00`). Le changement s’applique dans le quart d’heure qui suit, d’une minute à deux ans à l’avance, 5 changements en attente au plus par QR code. Un changement échoué passe à `failed`, avec la raison dans `error`.\n\n## Statistiques\n\n`GET /stats` et `GET /qr/{id}/stats` acceptent `from` et `to` (AAAA-MM-JJ, jours de Paris, 30 derniers jours par défaut). La période est ramenée à l’historique du plan : 365 jours avec Essentiel, 3 ans avec Pro et Max.\n\nLa réponse donne les scans et les visiteurs uniques jour par jour, leurs totaux, et la répartition par pays, ville, appareil, système, navigateur, langue et règle appliquée. Les visiteurs uniques sont estimés sans cookie ni identifiant stocké.\n\n## Webhooks\n\nLes webhooks préviennent votre serveur d’un événement, sans scruter l’API. Abonnez une URL en `https` depuis [API et webhooks](/app/api) ou avec `POST /webhooks`. Un webhook vers votre propre adresse est inclus à partir du plan Pro ; à partir de l’Essentiel, seuls les connecteurs (n8n, Zapier, Make) créent les leurs, pour leurs déclencheurs.\n\n| Événement | Envoyé quand |\n|---|---|\n| `qr.created` | Un QR code est créé (application, API, import ou assistant IA). |\n| `qr.destination_changed` | La destination ou la page hébergée change, y compris par un changement programmé. |\n| `qr.state_changed` | Un QR code est mis en pause, réactivé ou supprimé. |\n| `scans.threshold` | Un QR code atteint `scan_threshold` scans au total ; vérifié toutes les heures, une seule fois par QR code et par webhook. |\n\nAucun événement n’est envoyé à chaque scan. Chaque envoi est un `POST` JSON :\n\n```json\n{ \"event\": \"qr.destination_changed\", \"created_at\": \"2026-11-14T10:02:11.000Z\", \"data\": { \"id\": \"…\", \"code\": \"aB3x9Q\", \"destination\": \"https://exemple.fr/nouvelle-offre\" } }\n```\n\n### Vérifier la signature\n\nL’en-tête `X-Webhook-Signature: t=1763114531,v1=5d41…` signe chaque envoi. `v1` est le HMAC-SHA256 hexadécimal de `t + \".\" + corps brut`, avec le secret du webhook (renvoyé une seule fois à sa création). Refusez un envoi dont la signature ne correspond pas, ou dont `t` a plus de cinq minutes.\n\n```js\nimport { createHmac, timingSafeEqual } from 'node:crypto';\n\nexport function verify(rawBody, header, secret) {\n  const { t, v1 } = Object.fromEntries(header.split(',').map((p) => p.split('=')));\n  const expected = createHmac('sha256', secret).update(`${t}.${rawBody}`).digest('hex');\n  const fresh = Math.abs(Date.now() / 1000 - Number(t)) < 300;\n  // timingSafeEqual lève une exception si les longueurs diffèrent : on les compare d’abord.\n  const a = Buffer.from(expected);\n  const b = Buffer.from(v1 ?? '');\n  return fresh && a.length === b.length && timingSafeEqual(a, b);\n}\n```\n\n### Réponses et nouvelles tentatives\n\nRépondez `2xx` en moins de 10 secondes. Après 20 échecs consécutifs, le webhook est désactivé : recréez-le une fois votre serveur réparé. Répondez `410` pour vous désabonner : c’est ce que font Zapier et Make quand un scénario est supprimé.\n\n## Assistants IA (MCP)\n\nLe serveur MCP, `https://www.qravate.com/mcp`, branche Claude, ChatGPT, Le Chat, Gemini CLI, Cursor ou tout client compatible. Le mode d’emploi pas à pas est sur la page [QR code et IA](/ai).\n\nIl crée des QR codes avec un design (style, couleurs, icône ou logo, texte d’appel), change une destination ou un design, programme un changement et lit les statistiques. La connexion passe par OAuth : aucune clé à copier, la personne peut créer son compte pendant la connexion, et l’accès en écriture se donne à part. Les fonctions liées à un plan (règles, comparaison, export, statistiques avancées) répondent avec le plan qui les inclut, et le nombre d’actions par jour dépend du plan (30 en Gratuit, 300 en Essentiel, 5 000 en Pro et Max). Les connexions se gèrent dans [Assistants IA](/app/connections).\n\nSans connecteur, un assistant peut aussi donner un lien qui ouvre le générateur déjà rempli : `https://www.qravate.com/generator#url=…&style=…&icon=…&cta=…` (voir [QR code et IA](/ai)).\n\nLes outils de création renvoient le QR code en SVG et une carte interactive (extension MCP Apps) : Claude et ChatGPT l’affichent dans la conversation, avec téléchargement PNG et SVG. Les icônes prédéfinies sont listées par l’outil `list_design_options`, et utilisables dans l’API avec `design.logo.icon`.\n\n## Zapier, n8n et Make\n\nLe nœud n8n, l’intégration Zapier et l’application Make proposent les mêmes usages : QR codes dynamiques (cette API, à partir du plan Essentiel : création, destination, pause, statistiques, et déclencheurs sur les webhooks, qu’ils créent et suppriment seuls avec `POST /webhooks` et `DELETE /webhooks/{id}`), produits GS1, liens GS1 dont le passeport numérique, et e-étiquettes (API des intégrations, section suivante, dès le plan Gratuit). Les déclencheurs des produits et des e-étiquettes (`GET /triggers/{name}` de l’API des intégrations) sont inclus à partir de l’Essentiel. Les créations et modifications automatisées sont comptées par mois civil, sur cette API et celle des intégrations : 200 au Gratuit, 2 000 à l’Essentiel, 20 000 au Pro, sans limite au Max ; au-delà, la réponse est `403 plan_limit` et nomme le plan qui suffit. Les lectures ne comptent pas. Seule la connexion change : le nœud n8n utilise une clé d’API ; Zapier et Make, OAuth (portées `products:sync qr:read qr:write`), et leur jeton est accepté ici comme une clé.\n\n## Apps de boutique (Integrations)\n\nLes apps WooCommerce, PrestaShop et Shopify, ainsi que Zapier et Make, utilisent une API à part, `https://www.qravate.com/api/integrations/v1`, décrite dans la section « Integrations ». Elle est ouverte à tous les plans, Gratuit compris, mais ne couvre que l’espace Produits : le catalogue, les liens GS1 des produits et les e-étiquettes.\n\n- **Connexion** : OAuth 2.1 avec PKCE, inscription dynamique du client (`https://www.qravate.com/oauth/register`), autorisation `https://www.qravate.com/oauth/authorize` avec `scope=products:sync` et, pour l’affichage, `platform=woocommerce`, `prestashop`, `shopify`, `zapier` ou `make`. La personne choisit l’espace de travail ; aucune clé à copier.\n- **Portée** : le jeton d’une app de boutique n’ouvre que les routes Integrations ; celui de Zapier et de Make ouvre aussi `/api/v1` (à partir de l’Essentiel). Aucun n’ouvre le serveur MCP.\n- **Clé d’API** : une clé `sk_…`, créée dès le plan Gratuit, est aussi acceptée sur les routes Integrations (nœud n8n, scripts).\n- **Synchronisation** : la boutique envoie le GTIN, le nom, l’image et l’URL de la fiche (`PUT /products/{gtin}`, idempotent, ou `POST /products:batch` par paquets de 50 pour la synchronisation initiale ; `GET /products` relit le catalogue page par page). Tout le catalogue est importé ; chaque produit reçoit son QR code GS1 dans la limite de produits GS1 du plan. Au-delà, la réponse porte `status: quota_reached` et un objet `quota` avec le lien des tarifs.\n- **Liens GS1** : `PATCH /products/{gtin}/links` ajoute ou retire des liens typés (`gs1:dpp` pour le passeport numérique de produit, `gs1:instructions`, `gs1:recallStatus`…) ; `PUT` les remplace tous.\n- **E-étiquettes** : `POST /elabels` crée une e-étiquette de vin à partir de champs à plat (nom, millésime, titre alcoométrique, sucres, ingrédients écrits comme sur l’étiquette), `PATCH /elabels/{id}` modifie le brouillon, `POST /elabels/{id}/publish` publie. Le quota d’e-étiquettes du plan s’applique.\n- **QRavate fait foi** : l’URL de la fiche ne sert de lien par défaut qu’à la création du QR code. Ensuite, les liens se modifient dans QRavate ; une nouvelle synchronisation met à jour le nom, l’image et l’URL du catalogue, jamais le QR code.\n- **Déconnexion** : `DELETE /connection`, ou depuis [Intégrations](/app/integrations) dans l’espace. Le catalogue importé et ses QR codes restent.\n\n## Versions\n\nL’API est en version 1, dans le chemin `/api/v1`. Nous pouvons ajouter des champs aux réponses, des paramètres facultatifs et des événements de webhook sans changer de version : ignorez les champs que vous ne connaissez pas. Un changement incompatible passera par une version 2, annoncée à l’avance par e-mail aux propriétaires de clés.\n",
     "contact": {
       "name": "Support QRavate",
       "email": "contact@qravate.com",
@@ -46,7 +46,7 @@
     },
     {
       "name": "Integrations",
-      "description": "API des apps de boutique (WooCommerce, PrestaShop, Shopify), à l’adresse `https://www.qravate.com/api/integrations/v1` : synchroniser le catalogue par GTIN et lire les QR codes. Ouverte à tous les plans, avec un jeton OAuth de portée `products:sync` seulement (une clé `sk_…` y est refusée). Voir « Apps de boutique » dans l’introduction."
+      "description": "API des intégrations (apps de boutique WooCommerce, PrestaShop, Shopify ; Zapier, Make et n8n), à l’adresse `https://www.qravate.com/api/integrations/v1` : l’espace Produits, c’est-à-dire synchroniser le catalogue par GTIN, lire les QR codes, gérer les liens GS1 (dont le passeport numérique) et les e-étiquettes. Ouverte à tous les plans, avec un jeton OAuth de portée `products:sync` ou une clé `sk_…`. Voir « Apps de boutique » dans l’introduction."
     }
   ],
   "x-tagGroups": [
@@ -1306,7 +1306,7 @@
           "Webhooks"
         ],
         "summary": "Abonner un webhook",
-        "description": "Abonne une URL en https (REST hook). Le `secret` de signature n’est renvoyé qu’à la création.",
+        "description": "Abonne une URL en https (REST hook). Le `secret` de signature n’est renvoyé qu’à la création. Une URL de votre choix : à partir du plan Pro. À partir de l’Essentiel, seuls les connecteurs (`source` : `n8n`, `zapier` ou `make`) créent les webhooks de leurs déclencheurs ; sinon, `403 plan_required`.",
         "requestBody": {
           "required": true,
           "content": {
@@ -1832,6 +1832,184 @@
         }
       }
     },
+    "/products": {
+      "servers": [
+        {
+          "url": "https://www.qravate.com/api/integrations/v1",
+          "description": "API des apps de boutique"
+        }
+      ],
+      "get": {
+        "operationId": "listProducts",
+        "tags": [
+          "Integrations"
+        ],
+        "summary": "Lister le catalogue",
+        "description": "Les produits du catalogue de l’espace, par GTIN croissant, sans les images du QR code (lisez un produit avec `GET /products/{gtin}`). Page suivante : repassez `next_cursor` dans `cursor` ; `null` à la dernière page.",
+        "security": [
+          {
+            "shopOAuth": [
+              "products:sync"
+            ]
+          }
+        ],
+        "parameters": [
+          {
+            "name": "limit",
+            "in": "query",
+            "description": "Produits par page, de 1 à 100.",
+            "schema": {
+              "type": "integer",
+              "minimum": 1,
+              "maximum": 100,
+              "default": 50
+            }
+          },
+          {
+            "name": "cursor",
+            "in": "query",
+            "description": "Le `next_cursor` de la page précédente.",
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "waiting",
+            "in": "query",
+            "description": "`true` : seulement les produits sans QR code (quota atteint, en file ou en erreur) ; `false` : seulement ceux qui en ont un.",
+            "schema": {
+              "type": "boolean"
+            }
+          },
+          {
+            "name": "order",
+            "in": "query",
+            "description": "`recent` : les derniers produits importés d’abord, sans curseur (déclencheur « nouveau produit » de Zapier ou Make).",
+            "schema": {
+              "type": "string",
+              "enum": [
+                "gtin",
+                "recent"
+              ],
+              "default": "gtin"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Une page du catalogue.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "properties": {
+                    "data": {
+                      "type": "array",
+                      "items": {
+                        "$ref": "#/components/schemas/ShopProduct"
+                      }
+                    },
+                    "next_cursor": {
+                      "type": [
+                        "string",
+                        "null"
+                      ]
+                    }
+                  }
+                },
+                "example": {
+                  "data": [
+                    {
+                      "gtin": "03760123456784",
+                      "name": "Confiture de fraises 250 g",
+                      "image_url": "https://boutique.exemple.fr/wp-content/uploads/confiture.jpg",
+                      "product_url": "https://boutique.exemple.fr/produit/confiture-fraises",
+                      "status": "active",
+                      "qr": {
+                        "id": "q_8f2k1d0c",
+                        "code": "aB3x9Q",
+                        "name": "Confiture de fraises 250 g",
+                        "gs1_link": "HTTPS://QRAVATE.PAGE/aB3x9Q/01/03760123456784",
+                        "default_link": "https://boutique.exemple.fr/produit/confiture-fraises"
+                      },
+                      "elabel_url": null,
+                      "manage_url": "https://www.qravate.com/app/products/q_8f2k1d0c",
+                      "created_at": "2026-12-01T09:30:00.000Z",
+                      "updated_at": "2026-12-01T09:30:00.000Z"
+                    }
+                  ],
+                  "next_cursor": null
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Paramètre invalide (`invalid_limit`, `invalid_filter`, ou curseur qui n’est pas un GTIN : `invalid_gtin`).",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                },
+                "example": {
+                  "error": {
+                    "code": "invalid_limit",
+                    "message": "limit doit être un entier entre 1 et 100."
+                  }
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Jeton absent, expiré ou révoqué, ou boutique déconnectée (`connection_revoked`).",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                },
+                "example": {
+                  "error": {
+                    "code": "connection_revoked",
+                    "message": "Cette boutique a été déconnectée : reconnectez-la depuis son app."
+                  }
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Jeton sans la portée `products:sync` (`insufficient_scope`), ou personne qui a connecté la boutique sans droit d’écriture dans l’espace.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                },
+                "example": {
+                  "error": {
+                    "code": "insufficient_scope",
+                    "message": "Ce jeton ne permet pas la synchronisation des produits : connectez la boutique depuis son app."
+                  }
+                }
+              }
+            }
+          },
+          "429": {
+            "description": "Plus de 120 requêtes par minute pour cette boutique.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                },
+                "example": {
+                  "error": {
+                    "code": "rate_limited",
+                    "message": "Limite de 120 requêtes par minute atteinte."
+                  }
+                }
+              }
+            }
+          }
+        }
+      }
+    },
     "/products:batch": {
       "servers": [
         {
@@ -2032,6 +2210,1067 @@
                   "error": {
                     "code": "insufficient_scope",
                     "message": "Ce jeton ne permet pas la synchronisation des produits : connectez la boutique depuis son app."
+                  }
+                }
+              }
+            }
+          },
+          "429": {
+            "description": "Plus de 120 requêtes par minute pour cette boutique.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                },
+                "example": {
+                  "error": {
+                    "code": "rate_limited",
+                    "message": "Limite de 120 requêtes par minute atteinte."
+                  }
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/triggers/{name}": {
+      "servers": [
+        {
+          "url": "https://www.qravate.com/api/integrations/v1",
+          "description": "API des apps de boutique"
+        }
+      ],
+      "parameters": [
+        {
+          "name": "name",
+          "in": "path",
+          "required": true,
+          "description": "`products` : derniers produits importés ; `elabels` : dernières e-étiquettes créées ; `elabels-published` : dernières publications.",
+          "schema": {
+            "type": "string",
+            "enum": [
+              "products",
+              "elabels",
+              "elabels-published"
+            ]
+          }
+        }
+      ],
+      "get": {
+        "operationId": "pollTrigger",
+        "tags": [
+          "Integrations"
+        ],
+        "summary": "Déclencheur par interrogation",
+        "description": "Les 50 derniers éléments, du plus récent au plus ancien : le connecteur (n8n, Zapier, Make) garde ceux qu’il n’a pas encore vus. Inclus à partir du plan Essentiel.",
+        "security": [
+          {
+            "shopOAuth": [
+              "products:sync"
+            ]
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Les derniers produits (`ShopProduct`) ou e-étiquettes (`Elabel`).",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "properties": {
+                    "data": {
+                      "type": "array",
+                      "items": {
+                        "oneOf": [
+                          {
+                            "$ref": "#/components/schemas/ShopProduct"
+                          },
+                          {
+                            "$ref": "#/components/schemas/Elabel"
+                          }
+                        ]
+                      }
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Jeton absent, expiré ou révoqué, ou boutique déconnectée (`connection_revoked`).",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                },
+                "example": {
+                  "error": {
+                    "code": "connection_revoked",
+                    "message": "Cette boutique a été déconnectée : reconnectez-la depuis son app."
+                  }
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Plan Gratuit (`plan_required`) : les déclencheurs sont inclus à partir de l’Essentiel.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                },
+                "example": {
+                  "error": {
+                    "code": "plan_required",
+                    "message": "Les déclencheurs (nouveau produit, e-étiquette publiée) sont inclus à partir du plan Essentiel."
+                  }
+                }
+              }
+            }
+          },
+          "429": {
+            "description": "Plus de 120 requêtes par minute pour cette boutique.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                },
+                "example": {
+                  "error": {
+                    "code": "rate_limited",
+                    "message": "Limite de 120 requêtes par minute atteinte."
+                  }
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/products/{gtin}/links": {
+      "servers": [
+        {
+          "url": "https://www.qravate.com/api/integrations/v1",
+          "description": "API des apps de boutique"
+        }
+      ],
+      "parameters": [
+        {
+          "name": "gtin",
+          "in": "path",
+          "required": true,
+          "description": "GTIN du produit (8, 12, 13 ou 14 chiffres, clé de contrôle comprise).",
+          "schema": {
+            "type": "string"
+          },
+          "example": "3760123456784"
+        }
+      ],
+      "put": {
+        "operationId": "replaceProductLinks",
+        "tags": [
+          "Integrations"
+        ],
+        "summary": "Remplacer les liens GS1 d’un produit",
+        "description": "Remplace tous les liens GS1 du produit (passeport numérique, instructions, rappel…). Le lien par défaut reste la destination du QR code. Le produit doit déjà avoir son QR code GS1, quelle que soit son origine (app, import, espace client).",
+        "security": [
+          {
+            "shopOAuth": [
+              "products:sync"
+            ]
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "required": [
+                  "links"
+                ],
+                "properties": {
+                  "links": {
+                    "type": "array",
+                    "items": {
+                      "$ref": "#/components/schemas/Gs1Link"
+                    }
+                  },
+                  "forward": {
+                    "type": "boolean",
+                    "description": "Transmettre lot, numéro de série et date limite à la page ouverte."
+                  }
+                }
+              },
+              "example": {
+                "links": [
+                  {
+                    "type": "gs1:dpp",
+                    "url": "https://boutique.exemple.fr/passeport/confiture"
+                  }
+                ]
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Le produit et ses liens.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "required": [
+                    "data"
+                  ],
+                  "properties": {
+                    "data": {
+                      "$ref": "#/components/schemas/ShopProduct"
+                    }
+                  }
+                },
+                "example": {
+                  "data": {
+                    "gtin": "03760123456784",
+                    "name": "Confiture de fraises 250 g",
+                    "image_url": "https://boutique.exemple.fr/wp-content/uploads/confiture.jpg",
+                    "product_url": "https://boutique.exemple.fr/produit/confiture-fraises",
+                    "status": "active",
+                    "qr": {
+                      "id": "q_8f2k1d0c",
+                      "code": "aB3x9Q",
+                      "name": "Confiture de fraises 250 g",
+                      "gs1_link": "HTTPS://QRAVATE.PAGE/aB3x9Q/01/03760123456784",
+                      "default_link": "https://boutique.exemple.fr/produit/confiture-fraises"
+                    },
+                    "elabel_url": null,
+                    "manage_url": "https://www.qravate.com/app/products/q_8f2k1d0c",
+                    "created_at": "2026-12-01T09:30:00.000Z",
+                    "updated_at": "2026-12-01T09:30:00.000Z",
+                    "links": [
+                      {
+                        "type": "gs1:dpp",
+                        "url": "https://boutique.exemple.fr/passeport/confiture"
+                      }
+                    ]
+                  }
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Type de lien inconnu ou adresse invalide.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                },
+                "example": {
+                  "error": {
+                    "code": "invalid_request",
+                    "message": "Type de lien GS1 inconnu."
+                  }
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Jeton absent, expiré ou révoqué, ou boutique déconnectée (`connection_revoked`).",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                },
+                "example": {
+                  "error": {
+                    "code": "connection_revoked",
+                    "message": "Cette boutique a été déconnectée : reconnectez-la depuis son app."
+                  }
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Jeton sans la portée `products:sync` (`insufficient_scope`), ou personne qui a connecté la boutique sans droit d’écriture dans l’espace.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                },
+                "example": {
+                  "error": {
+                    "code": "insufficient_scope",
+                    "message": "Ce jeton ne permet pas la synchronisation des produits : connectez la boutique depuis son app."
+                  }
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "Aucun produit GS1 avec ce GTIN dans l’espace.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                },
+                "example": {
+                  "error": {
+                    "code": "not_found",
+                    "message": "Aucun produit GS1 avec ce GTIN dans cet espace : envoyez-le d’abord (PUT /products/GTIN)."
+                  }
+                }
+              }
+            }
+          },
+          "429": {
+            "description": "Plus de 120 requêtes par minute pour cette boutique.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                },
+                "example": {
+                  "error": {
+                    "code": "rate_limited",
+                    "message": "Limite de 120 requêtes par minute atteinte."
+                  }
+                }
+              }
+            }
+          }
+        }
+      },
+      "patch": {
+        "operationId": "setProductLinks",
+        "tags": [
+          "Integrations"
+        ],
+        "summary": "Ajouter ou retirer des liens GS1",
+        "description": "Ajoute ou remplace les liens envoyés, un par type et par langue ; une `url` vide retire le lien. Les autres liens restent. Pour le passeport numérique : `{\"links\": [{\"type\": \"gs1:dpp\", \"url\": \"…\"}]}`.",
+        "security": [
+          {
+            "shopOAuth": [
+              "products:sync"
+            ]
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "required": [
+                  "links"
+                ],
+                "properties": {
+                  "links": {
+                    "type": "array",
+                    "items": {
+                      "$ref": "#/components/schemas/Gs1Link"
+                    }
+                  }
+                }
+              },
+              "example": {
+                "links": [
+                  {
+                    "type": "gs1:dpp",
+                    "url": "https://boutique.exemple.fr/passeport/confiture"
+                  }
+                ]
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Le produit et ses liens.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "required": [
+                    "data"
+                  ],
+                  "properties": {
+                    "data": {
+                      "$ref": "#/components/schemas/ShopProduct"
+                    }
+                  }
+                },
+                "example": {
+                  "data": {
+                    "gtin": "03760123456784",
+                    "name": "Confiture de fraises 250 g",
+                    "image_url": "https://boutique.exemple.fr/wp-content/uploads/confiture.jpg",
+                    "product_url": "https://boutique.exemple.fr/produit/confiture-fraises",
+                    "status": "active",
+                    "qr": {
+                      "id": "q_8f2k1d0c",
+                      "code": "aB3x9Q",
+                      "name": "Confiture de fraises 250 g",
+                      "gs1_link": "HTTPS://QRAVATE.PAGE/aB3x9Q/01/03760123456784",
+                      "default_link": "https://boutique.exemple.fr/produit/confiture-fraises"
+                    },
+                    "elabel_url": null,
+                    "manage_url": "https://www.qravate.com/app/products/q_8f2k1d0c",
+                    "created_at": "2026-12-01T09:30:00.000Z",
+                    "updated_at": "2026-12-01T09:30:00.000Z",
+                    "links": [
+                      {
+                        "type": "gs1:dpp",
+                        "url": "https://boutique.exemple.fr/passeport/confiture"
+                      }
+                    ]
+                  }
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Jeton absent, expiré ou révoqué, ou boutique déconnectée (`connection_revoked`).",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                },
+                "example": {
+                  "error": {
+                    "code": "connection_revoked",
+                    "message": "Cette boutique a été déconnectée : reconnectez-la depuis son app."
+                  }
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Jeton sans la portée `products:sync` (`insufficient_scope`), ou personne qui a connecté la boutique sans droit d’écriture dans l’espace.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                },
+                "example": {
+                  "error": {
+                    "code": "insufficient_scope",
+                    "message": "Ce jeton ne permet pas la synchronisation des produits : connectez la boutique depuis son app."
+                  }
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "Aucun produit GS1 avec ce GTIN dans l’espace.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                },
+                "example": {
+                  "error": {
+                    "code": "not_found",
+                    "message": "Aucun produit GS1 avec ce GTIN dans cet espace : envoyez-le d’abord (PUT /products/GTIN)."
+                  }
+                }
+              }
+            }
+          },
+          "429": {
+            "description": "Plus de 120 requêtes par minute pour cette boutique.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                },
+                "example": {
+                  "error": {
+                    "code": "rate_limited",
+                    "message": "Limite de 120 requêtes par minute atteinte."
+                  }
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/elabels": {
+      "servers": [
+        {
+          "url": "https://www.qravate.com/api/integrations/v1",
+          "description": "API des apps de boutique"
+        }
+      ],
+      "get": {
+        "operationId": "listElabels",
+        "tags": [
+          "Integrations"
+        ],
+        "summary": "Lister les e-étiquettes",
+        "description": "Les e-étiquettes de l’espace, les plus récemment modifiées d’abord.",
+        "security": [
+          {
+            "shopOAuth": [
+              "products:sync"
+            ]
+          }
+        ],
+        "parameters": [
+          {
+            "name": "limit",
+            "in": "query",
+            "description": "Nombre d’e-étiquettes, de 1 à 100.",
+            "schema": {
+              "type": "integer",
+              "minimum": 1,
+              "maximum": 100,
+              "default": 50
+            }
+          },
+          {
+            "name": "status",
+            "in": "query",
+            "description": "`draft` : jamais publiées ; `published` : en ligne.",
+            "schema": {
+              "type": "string",
+              "enum": [
+                "draft",
+                "published"
+              ]
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Les e-étiquettes.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "properties": {
+                    "data": {
+                      "type": "array",
+                      "items": {
+                        "$ref": "#/components/schemas/Elabel"
+                      }
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Jeton absent, expiré ou révoqué, ou boutique déconnectée (`connection_revoked`).",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                },
+                "example": {
+                  "error": {
+                    "code": "connection_revoked",
+                    "message": "Cette boutique a été déconnectée : reconnectez-la depuis son app."
+                  }
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Jeton sans la portée `products:sync` (`insufficient_scope`), ou personne qui a connecté la boutique sans droit d’écriture dans l’espace.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                },
+                "example": {
+                  "error": {
+                    "code": "insufficient_scope",
+                    "message": "Ce jeton ne permet pas la synchronisation des produits : connectez la boutique depuis son app."
+                  }
+                }
+              }
+            }
+          },
+          "429": {
+            "description": "Plus de 120 requêtes par minute pour cette boutique.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                },
+                "example": {
+                  "error": {
+                    "code": "rate_limited",
+                    "message": "Limite de 120 requêtes par minute atteinte."
+                  }
+                }
+              }
+            }
+          }
+        }
+      },
+      "post": {
+        "operationId": "createElabel",
+        "tags": [
+          "Integrations"
+        ],
+        "summary": "Créer une e-étiquette",
+        "description": "Crée le brouillon et son QR code réglementaire, dans le quota d’e-étiquettes du plan. Avec `publish: true`, la page est publiée aussitôt si la fiche est complète ; sinon, `problems` dit ce qui manque.",
+        "security": [
+          {
+            "shopOAuth": [
+              "products:sync"
+            ]
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/ElabelInput"
+              },
+              "example": {
+                "name": "Les Pins rouge",
+                "vintage": "2024",
+                "designation": "Côtes du Rhône",
+                "volume_ml": 750,
+                "abv": 13.5,
+                "sugars": 2,
+                "ingredients": "raisins, anhydride sulfureux",
+                "publish": true
+              }
+            }
+          }
+        },
+        "responses": {
+          "201": {
+            "description": "L’e-étiquette créée.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "required": [
+                    "data"
+                  ],
+                  "properties": {
+                    "data": {
+                      "$ref": "#/components/schemas/Elabel"
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Jeton absent, expiré ou révoqué, ou boutique déconnectée (`connection_revoked`).",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                },
+                "example": {
+                  "error": {
+                    "code": "connection_revoked",
+                    "message": "Cette boutique a été déconnectée : reconnectez-la depuis son app."
+                  }
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Quota d’e-étiquettes du plan atteint (`plan_limit`), ou GTIN demandé hors des plans Pro et Max (`plan_required`).",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                },
+                "example": {
+                  "error": {
+                    "code": "plan_limit",
+                    "message": "Limite de votre plan atteinte."
+                  }
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Publication demandée, fiche incomplète (`elabel_invalid`).",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                },
+                "example": {
+                  "error": {
+                    "code": "elabel_invalid",
+                    "message": "Publication impossible : indiquez le titre alcoométrique."
+                  }
+                }
+              }
+            }
+          },
+          "429": {
+            "description": "Plus de 120 requêtes par minute pour cette boutique.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                },
+                "example": {
+                  "error": {
+                    "code": "rate_limited",
+                    "message": "Limite de 120 requêtes par minute atteinte."
+                  }
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/elabels/{id}": {
+      "servers": [
+        {
+          "url": "https://www.qravate.com/api/integrations/v1",
+          "description": "API des apps de boutique"
+        }
+      ],
+      "parameters": [
+        {
+          "name": "id",
+          "in": "path",
+          "required": true,
+          "description": "Identifiant de l’e-étiquette.",
+          "schema": {
+            "type": "string"
+          }
+        }
+      ],
+      "get": {
+        "operationId": "getElabel",
+        "tags": [
+          "Integrations"
+        ],
+        "summary": "Lire une e-étiquette",
+        "security": [
+          {
+            "shopOAuth": [
+              "products:sync"
+            ]
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "L’e-étiquette.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "required": [
+                    "data"
+                  ],
+                  "properties": {
+                    "data": {
+                      "$ref": "#/components/schemas/Elabel"
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Jeton absent, expiré ou révoqué, ou boutique déconnectée (`connection_revoked`).",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                },
+                "example": {
+                  "error": {
+                    "code": "connection_revoked",
+                    "message": "Cette boutique a été déconnectée : reconnectez-la depuis son app."
+                  }
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Jeton sans la portée `products:sync` (`insufficient_scope`), ou personne qui a connecté la boutique sans droit d’écriture dans l’espace.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                },
+                "example": {
+                  "error": {
+                    "code": "insufficient_scope",
+                    "message": "Ce jeton ne permet pas la synchronisation des produits : connectez la boutique depuis son app."
+                  }
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "E-étiquette introuvable dans cet espace.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                },
+                "example": {
+                  "error": {
+                    "code": "not_found",
+                    "message": "E-étiquette introuvable."
+                  }
+                }
+              }
+            }
+          },
+          "429": {
+            "description": "Plus de 120 requêtes par minute pour cette boutique.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                },
+                "example": {
+                  "error": {
+                    "code": "rate_limited",
+                    "message": "Limite de 120 requêtes par minute atteinte."
+                  }
+                }
+              }
+            }
+          }
+        }
+      },
+      "patch": {
+        "operationId": "updateElabel",
+        "tags": [
+          "Integrations"
+        ],
+        "summary": "Modifier une e-étiquette",
+        "description": "Modifie le brouillon : seuls les champs envoyés changent. La page en ligne ne change qu’à la publication (`publish: true`, ou `POST /elabels/{id}/publish`).",
+        "security": [
+          {
+            "shopOAuth": [
+              "products:sync"
+            ]
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/ElabelInput"
+              },
+              "example": {
+                "vintage": "2025",
+                "abv": 14
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "L’e-étiquette modifiée.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "required": [
+                    "data"
+                  ],
+                  "properties": {
+                    "data": {
+                      "$ref": "#/components/schemas/Elabel"
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Jeton absent, expiré ou révoqué, ou boutique déconnectée (`connection_revoked`).",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                },
+                "example": {
+                  "error": {
+                    "code": "connection_revoked",
+                    "message": "Cette boutique a été déconnectée : reconnectez-la depuis son app."
+                  }
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Jeton sans la portée `products:sync` (`insufficient_scope`), ou personne qui a connecté la boutique sans droit d’écriture dans l’espace.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                },
+                "example": {
+                  "error": {
+                    "code": "insufficient_scope",
+                    "message": "Ce jeton ne permet pas la synchronisation des produits : connectez la boutique depuis son app."
+                  }
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "E-étiquette introuvable dans cet espace.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                },
+                "example": {
+                  "error": {
+                    "code": "not_found",
+                    "message": "E-étiquette introuvable."
+                  }
+                }
+              }
+            }
+          },
+          "429": {
+            "description": "Plus de 120 requêtes par minute pour cette boutique.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                },
+                "example": {
+                  "error": {
+                    "code": "rate_limited",
+                    "message": "Limite de 120 requêtes par minute atteinte."
+                  }
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/elabels/{id}/publish": {
+      "servers": [
+        {
+          "url": "https://www.qravate.com/api/integrations/v1",
+          "description": "API des apps de boutique"
+        }
+      ],
+      "parameters": [
+        {
+          "name": "id",
+          "in": "path",
+          "required": true,
+          "description": "Identifiant de l’e-étiquette.",
+          "schema": {
+            "type": "string"
+          }
+        }
+      ],
+      "post": {
+        "operationId": "publishElabel",
+        "tags": [
+          "Integrations"
+        ],
+        "summary": "Publier une e-étiquette",
+        "description": "Publie le brouillon : nouvelle version, page à jour au prochain scan, hébergement prolongé de 10 ans. Refusé si la fiche est incomplète.",
+        "security": [
+          {
+            "shopOAuth": [
+              "products:sync"
+            ]
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "properties": {
+                  "note": {
+                    "type": "string",
+                    "maxLength": 200,
+                    "description": "Note de version."
+                  }
+                }
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "L’e-étiquette publiée.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "required": [
+                    "data"
+                  ],
+                  "properties": {
+                    "data": {
+                      "$ref": "#/components/schemas/Elabel"
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Jeton absent, expiré ou révoqué, ou boutique déconnectée (`connection_revoked`).",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                },
+                "example": {
+                  "error": {
+                    "code": "connection_revoked",
+                    "message": "Cette boutique a été déconnectée : reconnectez-la depuis son app."
+                  }
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Jeton sans la portée `products:sync` (`insufficient_scope`), ou personne qui a connecté la boutique sans droit d’écriture dans l’espace.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                },
+                "example": {
+                  "error": {
+                    "code": "insufficient_scope",
+                    "message": "Ce jeton ne permet pas la synchronisation des produits : connectez la boutique depuis son app."
+                  }
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Fiche incomplète (`elabel_invalid`) : le message dit ce qui manque.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                },
+                "example": {
+                  "error": {
+                    "code": "elabel_invalid",
+                    "message": "Publication impossible : indiquez le titre alcoométrique."
                   }
                 }
               }
@@ -2617,7 +3856,7 @@
             "tokenUrl": "https://www.qravate.com/oauth/token",
             "refreshUrl": "https://www.qravate.com/oauth/token",
             "scopes": {
-              "products:sync": "Synchroniser les produits de la boutique et lire leurs QR codes."
+              "products:sync": "Espace Produits : synchroniser les produits, lire leurs QR codes, gérer leurs liens GS1 et les e-étiquettes."
             }
           }
         }
@@ -3017,7 +4256,7 @@
         "required": [
           "gtin"
         ],
-        "description": "Produit GS1 Digital Link (plans Pro et Max). Le QR suit la norme : redirection 307, `?linkType=` pour un type de lien, `?linkType=linkset` pour l’ensemble des liens (application/linkset+json), langue selon le téléphone.",
+        "description": "Produit GS1 Digital Link, dans la limite de produits GS1 du plan. Le QR suit la norme : redirection 307, `?linkType=` pour un type de lien, `?linkType=linkset` pour l’ensemble des liens (application/linkset+json), langue selon le téléphone.",
         "properties": {
           "gtin": {
             "type": "string",
@@ -4042,6 +5281,13 @@
               }
             }
           },
+          "links": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/Gs1Link"
+            },
+            "description": "Liens GS1 du produit (passeport numérique, instructions…), en plus du lien par défaut."
+          },
           "elabel_url": {
             "type": [
               "string",
@@ -4109,6 +5355,327 @@
           }
         }
       },
+      "Gs1Link": {
+        "type": "object",
+        "required": [
+          "type",
+          "url"
+        ],
+        "properties": {
+          "type": {
+            "type": "string",
+            "enum": [
+              "gs1:pip",
+              "gs1:defaultLinkMulti",
+              "gs1:recallStatus",
+              "gs1:instructions",
+              "gs1:allergenInfo",
+              "gs1:nutritionalInfo",
+              "gs1:recipeInfo",
+              "gs1:certificationInfo",
+              "gs1:sustainabilityInfo",
+              "gs1:safetyInfo",
+              "gs1:promotion",
+              "gs1:review",
+              "gs1:registerProduct",
+              "gs1:support",
+              "gs1:faqs",
+              "gs1:hasRetailers",
+              "gs1:ingredientsInfo",
+              "gs1:consumerHandlingStorageInfo",
+              "gs1:traceability",
+              "gs1:dpp",
+              "gs1:relatedVideo"
+            ],
+            "description": "Type de lien du vocabulaire GS1 : `gs1:dpp` pour le passeport numérique de produit, `gs1:pip` pour la fiche produit, `gs1:ingredientsInfo` pour une e-étiquette…"
+          },
+          "url": {
+            "type": "string",
+            "format": "uri",
+            "description": "Adresse ouverte pour ce type de lien. Dans `PATCH`, une valeur vide retire le lien."
+          },
+          "lang": {
+            "type": "string",
+            "description": "Langue du contenu (`fr`, `en`…), facultative : un lien par type et par langue."
+          },
+          "title": {
+            "type": "string",
+            "description": "Titre affiché quand plusieurs liens sont proposés."
+          }
+        }
+      },
+      "ElabelInput": {
+        "type": "object",
+        "description": "Fiche d’e-étiquette de vin, à plat. Seuls les champs envoyés changent ; `content` accepte la fiche complète (mêmes clés que l’export JSON de l’espace).",
+        "properties": {
+          "name": {
+            "type": "string",
+            "maxLength": 120,
+            "description": "Nom de la cuvée. Obligatoire à la création."
+          },
+          "category": {
+            "type": "string",
+            "enum": [
+              "still",
+              "sparkling",
+              "semi_sparkling",
+              "liqueur",
+              "aromatised",
+              "dealcoholised",
+              "partially_dealcoholised"
+            ],
+            "description": "Catégorie de vin ; `still` (vin tranquille) par défaut."
+          },
+          "vintage": {
+            "type": "string",
+            "description": "Millésime."
+          },
+          "designation": {
+            "type": "string",
+            "description": "Appellation."
+          },
+          "grapes": {
+            "type": "string",
+            "description": "Cépages."
+          },
+          "brand": {
+            "type": "string",
+            "description": "Marque ; celle de la fiche Entreprise par défaut."
+          },
+          "ref": {
+            "type": "string",
+            "description": "Code interne (SKU), jamais affiché."
+          },
+          "operator": {
+            "type": "string",
+            "description": "Exploitant responsable (nom et adresse) ; celui de la fiche Entreprise par défaut."
+          },
+          "volume_ml": {
+            "type": "number",
+            "description": "Volume nominal en millilitres (750 pour 75 cl)."
+          },
+          "abv": {
+            "type": "number",
+            "description": "Titre alcoométrique, en % vol. Sert au calcul de la valeur énergétique."
+          },
+          "sugars": {
+            "type": "number",
+            "description": "Sucres, en g/L."
+          },
+          "ingredients": {
+            "description": "Ingrédients écrits comme sur l’étiquette, dans l’une des 24 langues de l’UE (« raisins, anhydride sulfureux »), ou liste d’identifiants du vocabulaire. Raisins et sulfites par défaut à la création.",
+            "oneOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "array",
+                "items": {
+                  "type": "string"
+                }
+              }
+            ]
+          },
+          "langs": {
+            "description": "Langues de la page (codes de l’UE : `fr`, `en`, `de`…), en liste ou séparées par des virgules. Le français et l’anglais par défaut.",
+            "oneOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "array",
+                "items": {
+                  "type": "string"
+                }
+              }
+            ]
+          },
+          "gtin": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "GTIN de la bouteille : le QR de l’e-étiquette, lu en caisse, ouvre aussi sa page (plans Pro et Max). Une valeur vide le retire."
+          },
+          "publish": {
+            "type": "boolean",
+            "description": "Publier aussitôt, si la fiche est complète."
+          },
+          "note": {
+            "type": "string",
+            "maxLength": 200,
+            "description": "Note de version, avec `publish`."
+          },
+          "content": {
+            "type": "object",
+            "description": "Fiche complète (avancé) : nutrition, emballage, style, couleurs…"
+          }
+        }
+      },
+      "Elabel": {
+        "type": "object",
+        "description": "E-étiquette de vin : fiche du brouillon, état de publication et adresses.",
+        "properties": {
+          "id": {
+            "type": "string"
+          },
+          "name": {
+            "type": "string"
+          },
+          "category": {
+            "type": "string"
+          },
+          "vintage": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "designation": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "grapes": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "brand": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "ref": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "volume_ml": {
+            "type": [
+              "number",
+              "null"
+            ]
+          },
+          "abv": {
+            "type": [
+              "number",
+              "null"
+            ]
+          },
+          "sugars": {
+            "type": [
+              "number",
+              "null"
+            ]
+          },
+          "ingredients": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            },
+            "description": "Identifiants des ingrédients, dans l’ordre."
+          },
+          "langs": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          },
+          "gtin": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "GTIN rattaché au QR de l’e-étiquette."
+          },
+          "status": {
+            "type": "string",
+            "enum": [
+              "draft",
+              "published"
+            ],
+            "description": "`draft` : jamais publiée ; `published` : une version est en ligne (le brouillon peut avoir changé depuis)."
+          },
+          "version": {
+            "type": "integer",
+            "description": "Dernière version publiée, 0 sans publication."
+          },
+          "published_at": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "format": "date-time"
+          },
+          "ready_to_publish": {
+            "type": "boolean",
+            "description": "Le brouillon passe le contrôle avant publication."
+          },
+          "problems": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            },
+            "description": "Ce qui bloque la publication."
+          },
+          "warnings": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            },
+            "description": "Points à vérifier, non bloquants."
+          },
+          "elabel_url": {
+            "type": "string",
+            "format": "uri",
+            "description": "Adresse de la page, encodée dans le QR réglementaire."
+          },
+          "hosted_until": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "format": "date-time",
+            "description": "Page en ligne au moins jusqu’à cette date, même sans abonnement."
+          },
+          "qr": {
+            "type": "object",
+            "properties": {
+              "id": {
+                "type": "string"
+              },
+              "code": {
+                "type": "string"
+              },
+              "state": {
+                "type": "string"
+              }
+            }
+          },
+          "manage_url": {
+            "type": "string",
+            "format": "uri",
+            "description": "Fiche de l’e-étiquette dans QRavate."
+          },
+          "content": {
+            "type": "object",
+            "description": "Fiche complète du brouillon."
+          },
+          "created_at": {
+            "type": "string",
+            "format": "date-time"
+          },
+          "updated_at": {
+            "type": "string",
+            "format": "date-time"
+          }
+        }
+      },
       "ShopConnection": {
         "type": "object",
         "properties": {
@@ -4132,6 +5699,8 @@
               "woocommerce",
               "prestashop",
               "shopify",
+              "zapier",
+              "make",
               "autre"
             ]
           },
