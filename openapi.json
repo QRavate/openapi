@@ -5497,6 +5497,14 @@
             ],
             "description": "GTIN de la bouteille : le QR de l’e-étiquette, lu en caisse, ouvre aussi sa page (plans Pro et Max). Une valeur vide le retire."
           },
+          "domain_id": {
+            "type": "string",
+            "description": "À la création seulement : domaine personnalisé vérifié de l’espace (plans Pro et Max). Le QR imprimé porte alors l’adresse du producteur. Sans lui, le domaine de scan de QRavate."
+          },
+          "custom_path": {
+            "type": "string",
+            "description": "À la création, avec `domain_id` : chemin sur ce domaine (par exemple `cuvee-des-pins`). Sans lui, le code court."
+          },
           "publish": {
             "type": "boolean",
             "description": "Publier aussitôt, si la fiche est complète."
