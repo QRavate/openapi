@@ -1,8 +1,7 @@
 name: Sync the specification
 
 # Copies the specification served by the QRavate API and opens a pull request when it changed.
-# Runs after each production deployment of QRavate (repository_dispatch "api-deployed"),
-# every day as a fallback, and on demand.
+# Runs every day, when the API changes, and on demand.
 #
 # Needs "Allow GitHub Actions to create and approve pull requests"
 # (organization and repository Settings → Actions → General → Workflow permissions).
