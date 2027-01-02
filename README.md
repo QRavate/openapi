@@ -31,6 +31,7 @@ What a key opens depends on the [plan](https://www.qravate.com/en/pricing):
 |---|---|---|---|---|
 | GS1 products, GS1 links and e-labels (integrations API) | yes | yes | yes | yes |
 | Dynamic QR codes and their stats (REST API) | – | yes | yes | yes |
+| Advanced stats: cities, operating systems, browsers, languages, rules | – | – | yes | yes |
 | Webhooks to your own address | – | – | yes | yes |
 | Writes per month | 200 | 2,000 | 20,000 | unlimited |
 
