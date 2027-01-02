@@ -23,7 +23,18 @@ The descriptions in the specification are in French, like the QRavate service. O
 
 - **Give it to an AI coding assistant** to write code against the API.
 
-**Authentication:** a secret key in the `Authorization: Bearer sk_…` header. Create one in your QRavate account, under **API et webhooks** (Pro and Max plans). The API allows 120 requests per minute per key.
+**Authentication:** a secret key in the `Authorization: Bearer sk_…` header. Create one in your QRavate account, under **Integrations → API and webhooks**, on any plan. The API allows 120 requests per minute per key.
+
+What a key opens depends on the [plan](https://www.qravate.com/en/pricing):
+
+| | Free | Essential | Pro | Max |
+|---|---|---|---|---|
+| GS1 products, GS1 links and e-labels (integrations API) | yes | yes | yes | yes |
+| Dynamic QR codes and their stats (REST API) | – | yes | yes | yes |
+| Webhooks to your own address | – | – | yes | yes |
+| Writes per month | 200 | 2,000 | 20,000 | unlimited |
+
+A write is a successful call that creates, updates, publishes or deletes. Reads do not count.
 
 Prefer no code? Use the [n8n](https://github.com/QRavate/n8n-nodes-qravate), [Zapier](https://github.com/QRavate/zapier) or [Make](https://github.com/QRavate/make) integrations, or the [MCP server](https://github.com/QRavate/mcp) for AI assistants.
 
